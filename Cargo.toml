@@ -1,0 +1,11 @@
+[package]
+name = "ffs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+glyphon = "0.12.0"
+pollster = "1.0.3"
+wgpu = "30"
+winit = "0.30.13"
