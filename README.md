@@ -1,3 +1,66 @@
 # ffs
 
 A fast, animated terminal, written in Rust.
+
+Early version. Runs on Windows; Linux and macOS are untested.
+
+## Build
+
+```
+cargo build --release
+```
+
+Windows needs the MSVC toolchain with the C++ Build Tools. Build from PowerShell, Git Bash has its own `link`.
+
+## Use
+
+| command | |
+|---|---|
+| `ffs` | open a window |
+| `ffs <folder>` | open a window in that folder |
+| `ffs quit` | close everything |
+
+| keys (Cmd instead of Ctrl+Shift on macOS) | |
+|---|---|
+| Ctrl+Shift+T, Ctrl+Shift+N | new tab, new window |
+| Ctrl+Tab, Ctrl+Shift+Tab | next tab, previous tab |
+| Ctrl+Shift+W | close |
+| Ctrl+Shift+C, Ctrl+Shift+V | copy, paste |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | text size |
+| Shift+PageUp, Shift+PageDown | scroll |
+
+Shift selects text in programs that use the mouse.
+
+ffs stays in the background after the last window closes, so the next one opens at once.
+`background = false` turns that off.
+
+## Settings
+
+`ffs.toml` is in `%APPDATA%\ffs` on Windows, `~/.config/ffs` on Linux and `~/Library/Application Support/ffs` on macOS.
+Changes apply when you save it. The defaults:
+
+```toml
+theme = "ffs"
+scrollback = 10000
+padding = 24
+background = true
+
+[font]
+family = ""             # any installed monospace font
+size = 13
+line_height = 1.7
+
+[shell]                 # default: PowerShell, or your login shell
+program = "C:/Program Files/Git/bin/bash.exe"
+args = ["-l", "-i"]
+```
+
+## Development
+
+`FFS_TRACE=1` prints timings, `FFS_INSTANCE=name` runs a second ffs next to yours, `FFS_CONFIG=path` uses another
+settings file.
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). Themes come from [aniterm](https://github.com/debarjunthakur/aniterm) and belong to their
+authors. Font licenses are in `assets/fonts`. `vendor/wgpu-hal` is wgpu-hal (MIT or Apache-2.0) with one line changed.
