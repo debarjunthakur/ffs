@@ -663,7 +663,7 @@ impl App {
             TermEvent::Wakeup if i == win.active => win.window.request_redraw(),
             TermEvent::PtyWrite(text) => win.tabs[i].write(text.into_bytes()),
             TermEvent::Title(title) => {
-                win.tabs[i].title = title;
+                win.tabs[i].title = short_title(title);
                 win.update_title();
                 win.window.request_redraw();
             }
@@ -687,12 +687,20 @@ impl App {
     }
 }
 
+fn short_title(title: String) -> String {
+    let name = title.rsplit(['\\', '/']).next().and_then(|name| name.strip_suffix(".exe"));
+    name.map(str::to_owned).unwrap_or(title)
+}
+
 fn watch_config(proxy: EventLoopProxy<UserEvent>) -> Option<notify::RecommendedWatcher> {
     let path = Config::path()?;
     let dir = path.parent()?;
     std::fs::create_dir_all(dir).ok()?;
+    let file = path.file_name()?.to_owned();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if event.is_ok_and(|e| !e.kind.is_access() && e.paths.iter().any(|p| p.ends_with("ffs.toml"))) {
+        if event.is_ok_and(|e| !e.kind.is_access() && e.paths.iter().any(|p| p.file_name() == Some(&file))) {
+            // Editors truncate before writing, so wait a moment.
+            std::thread::sleep(Duration::from_millis(50));
             let _ = proxy.send_event(UserEvent::ConfigChanged);
         }
     })
@@ -762,7 +770,7 @@ impl ApplicationHandler<UserEvent> for App {
                 win.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
-                let Some(gpu) = &mut self.gpu else { return };
+                let Some(gpu) = &mut self.gpu else { return platform::fill(&win.window, self.config.theme().bg) };
                 win.render(gpu, &mut self.fonts, &self.config, self.notice.as_deref());
                 if let Some(at) = win.key_at.take() {
                     trace(&format!("key to frame {:.2} ms, at", at.elapsed().as_secs_f64() * 1e3));
@@ -813,5 +821,30 @@ impl ApplicationHandler<UserEvent> for App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles() {
+        assert_eq!(short_title(r"C:\Program Files\PowerShell\pwsh.exe".into()), "pwsh");
+        assert_eq!(short_title("vim src/main.rs".into()), "vim src/main.rs");
+    }
+
+    #[test]
+    fn shortcuts_leave_the_shell_its_keys() {
+        let key = |c: &str| Key::Character(c.into());
+        let ctrl_shift = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        if !cfg!(target_os = "macos") {
+            assert!(matches!(shortcut(&key("T"), ctrl_shift), Some(Shortcut::NewTab)));
+            assert!(matches!(shortcut(&key("C"), ctrl_shift), Some(Shortcut::Copy)));
+        }
+        for c in ["c", "t", "w", "v", "n"] {
+            assert!(shortcut(&key(c), ModifiersState::CONTROL).is_none(), "Ctrl+{c}");
+        }
+        assert!(shortcut(&Key::Named(NamedKey::Tab), ModifiersState::SHIFT).is_none());
     }
 }

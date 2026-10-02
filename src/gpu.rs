@@ -261,6 +261,15 @@ impl<'a> Frame<'a> {
         }
     }
 
+    pub fn mark(&mut self, c: char, x: f32, y: f32, color: Rgb, variant: Variant, span: u32) {
+        if let Some(g) = self.gpu.glyph(self.fonts, c, variant, self.px, self.cell, 1) {
+            // Combining marks often have a negative offset.
+            let left = if g.left < 0.0 { g.left + self.cell.w * span as f32 } else { g.left };
+            let quad = self.quad(x + left, y + self.cell.baseline + g.top, g.w, g.h, g.uv, color, g.kind);
+            self.over.push(quad);
+        }
+    }
+
     pub fn text(&mut self, s: &str, x: f32, y: f32, max: usize, color: Rgb) {
         let count = s.chars().count();
         for (i, c) in s.chars().take(max).enumerate() {

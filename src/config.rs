@@ -52,6 +52,9 @@ impl Default for Font {
 
 impl Config {
     pub fn path() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("FFS_CONFIG") {
+            return Some(path.into());
+        }
         Some(dirs::config_dir()?.join("ffs").join("ffs.toml"))
     }
 
