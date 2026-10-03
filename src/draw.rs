@@ -97,7 +97,7 @@ pub fn terminal<T: EventListener>(
         for &mark in item.cell.zerowidth().unwrap_or_default() {
             // Joiners and variation selectors have no glyph.
             if !matches!(mark, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}') {
-                frame.char(mark, x, y, fg, variant, span);
+                frame.mark(mark, x, y, fg, variant, span);
             }
         }
         if flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT) {

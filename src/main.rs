@@ -46,6 +46,11 @@ const HELP: &str = "ffs, a fast, animated terminal
 
 fn main() -> ExitCode {
     LazyLock::force(&START);
+    // SAFETY: no other thread is running yet.
+    unsafe {
+        std::env::remove_var("WT_SESSION");
+        std::env::remove_var("WT_PROFILE_ID");
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => session::start_dir(),

@@ -68,6 +68,7 @@ impl Session {
         let name = shell.as_ref().map_or("the shell".into(), |s| s.0.clone());
         let mut env = env;
         env.insert("TERM_PROGRAM".into(), "ffs".into());
+        env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
         env.insert("COLORTERM".into(), "truecolor".into());
         if cfg!(unix) {
             env.insert("TERM".into(), "xterm-256color".into());
