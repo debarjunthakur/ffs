@@ -8,6 +8,8 @@ mod font;
 mod gpu;
 mod keys;
 mod platform;
+#[cfg(windows)]
+mod pty;
 mod resident;
 mod session;
 mod theme;

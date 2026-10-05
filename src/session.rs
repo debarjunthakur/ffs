@@ -84,6 +84,8 @@ impl Session {
         let listener = Listener { id, proxy };
         let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
         let pty = tty::new(&options, size.window_size(cell), id).map_err(|e| format!("Could not start {name}: {e}"))?;
+        #[cfg(windows)]
+        let pty = crate::pty::WakingPty::new(pty);
         let pty_loop = PtyLoop::new(term.clone(), listener, pty, false, false)
             .map_err(|e| format!("Could not read from {name}: {e}"))?;
         let pty = pty_loop.channel();
