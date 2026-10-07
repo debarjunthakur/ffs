@@ -485,6 +485,7 @@ dependencies = [
  "fontdb",
  "interprocess",
  "notify",
+ "polling",
  "pollster",
  "serde",
  "swash",

@@ -13,6 +13,7 @@ interprocess = "2.4.11"
 notify = "9.0.0"
 pollster = "1.0.3"
 serde = { version = "1.0.230", features = ["derive"] }
+polling = "3"
 swash = "0.2.11"
 toml = "1.2.3"
 wgpu = "30"
@@ -27,3 +28,7 @@ windows-sys = { version = "0.61", features = [
 [profile.release]
 lto = "thin"
 strip = true
+
+# wgpu-hal 30.0.2, probing only the first GPU. Saves 0.5s at startup with two GPUs.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }

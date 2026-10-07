@@ -63,6 +63,7 @@ impl Gpu {
         crate::trace("adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| format!("The GPU did not start: {e}"))?;
@@ -221,7 +222,7 @@ impl<'a> Frame<'a> {
         Self { gpu, fonts, cell, px, size, under: Vec::new(), over: Vec::new() }
     }
 
-    fn quad(&self, x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], color: Rgb, kind: u32) -> Quad {
+    fn quad(&self, [x, y, w, h]: [f32; 4], uv: [f32; 4], color: Rgb, kind: u32) -> Quad {
         let nx = |v: f32| v / self.size.0 * 2.0 - 1.0;
         let ny = |v: f32| 1.0 - v / self.size.1 * 2.0;
         Quad {
@@ -233,7 +234,7 @@ impl<'a> Frame<'a> {
     }
 
     pub fn background(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgb) {
-        let quad = self.quad(x, y, w, h, [0.0; 4], color, 0);
+        let quad = self.quad([x, y, w, h], [0.0; 4], color, 0);
         if let Some(last) = self.under.last_mut()
             && last.color == quad.color
             && last.rect[2] == quad.rect[0]
@@ -247,7 +248,7 @@ impl<'a> Frame<'a> {
     }
 
     pub fn line(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgb) {
-        let quad = self.quad(x, y, w, h, [0.0; 4], color, 0);
+        let quad = self.quad([x, y, w, h], [0.0; 4], color, 0);
         self.over.push(quad);
     }
 
@@ -256,7 +257,7 @@ impl<'a> Frame<'a> {
             return;
         }
         if let Some(g) = self.gpu.glyph(self.fonts, c, variant, self.px, self.cell, span) {
-            let quad = self.quad(x + g.left, y + self.cell.baseline + g.top, g.w, g.h, g.uv, color, g.kind);
+            let quad = self.quad([x + g.left, y + self.cell.baseline + g.top, g.w, g.h], g.uv, color, g.kind);
             self.over.push(quad);
         }
     }
@@ -265,7 +266,7 @@ impl<'a> Frame<'a> {
         if let Some(g) = self.gpu.glyph(self.fonts, c, variant, self.px, self.cell, 1) {
             // Combining marks often have a negative offset.
             let left = if g.left < 0.0 { g.left + self.cell.w * span as f32 } else { g.left };
-            let quad = self.quad(x + left, y + self.cell.baseline + g.top, g.w, g.h, g.uv, color, g.kind);
+            let quad = self.quad([x + left, y + self.cell.baseline + g.top, g.w, g.h], g.uv, color, g.kind);
             self.over.push(quad);
         }
     }

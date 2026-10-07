@@ -135,7 +135,7 @@ fn arm(m: &mut Mask, arms: [u8; 4], a: usize, t: i32) {
     if weight == 0 {
         return;
     }
-    let vertical = a % 2 == 0;
+    let vertical = a == 0 || a == 2;
     let (len, breadth) = if vertical { (m.h, m.w) } else { (m.w, m.h) };
     let (low, high) = if vertical { (arms[3], arms[1]) } else { (arms[0], arms[2]) };
     let opposite = arms[(a + 2) % 4];
