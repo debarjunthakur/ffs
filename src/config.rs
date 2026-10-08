@@ -1,0 +1,122 @@
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+use crate::theme::Theme;
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub theme: String,
+    pub scrollback: usize,
+    pub padding: f32,
+    pub background: bool,
+    pub font: Font,
+    pub shell: Option<Shell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Font {
+    pub family: String,
+    pub size: f32,
+    pub line_height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shell {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            theme: "tornedo".into(),
+            scrollback: 10_000,
+            padding: 8.0,
+            background: true,
+            font: Font::default(),
+            shell: None,
+        }
+    }
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        Self { family: String::new(), size: 16.0, line_height: 1.0 }
+    }
+}
+
+impl Config {
+    pub fn path() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("FFS_CONFIG") {
+            return Some(path.into());
+        }
+        Some(dirs::config_dir()?.join("ffs").join("ffs.toml"))
+    }
+
+    pub fn load() -> Result<Self, String> {
+        let Some(path) = Self::path() else { return Ok(Self::default()) };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("ffs.toml: {e}")),
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let config: Self = toml::from_str(text).map_err(|e| {
+            let line = e.span().map_or(1, |s| text[..s.start].matches('\n').count() + 1);
+            format!("ffs.toml line {line}: {}", e.message())
+        })?;
+        if Theme::find(&config.theme).is_none() {
+            return Err(format!("ffs.toml: there is no theme named \"{}\"", config.theme));
+        }
+        for (name, value, min, max) in [
+            ("font.size", config.font.size, 6.0, 96.0),
+            ("font.line_height", config.font.line_height, 0.8, 3.0),
+            ("padding", config.padding, 0.0, 200.0),
+            ("scrollback", config.scrollback as f32, 0.0, 1_000_000.0),
+        ] {
+            if !(min..=max).contains(&value) {
+                return Err(format!("ffs.toml: {name} must be from {min} to {max}"));
+            }
+        }
+        Ok(config)
+    }
+
+    pub fn theme(&self) -> &'static Theme {
+        Theme::find(&self.theme).expect("checked by parse")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_files_keep_defaults() {
+        assert_eq!(Config::parse("").unwrap(), Config::default());
+        let c = Config::parse("theme = \"nord\"\n[font]\nsize = 14\n[shell]\nprogram = \"fish\"").unwrap();
+        assert_eq!((c.theme.as_str(), c.font.size, c.font.line_height), ("nord", 14.0, 1.0));
+        assert_eq!(c.shell.unwrap(), Shell { program: "fish".into(), args: vec![] });
+        Config::default().theme();
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        for (text, want) in [
+            ("theme = \"nope\"", "no theme named"),
+            ("scrollback = 5\nthemes = \"nord\"", "line 2"),
+            ("[font]\nsize = 0", "font.size"),
+            ("[font]\nsize = nan", "font.size"),
+            ("theme = ", "line 1"),
+        ] {
+            let e = Config::parse(text).unwrap_err();
+            assert!(e.contains(want), "{text:?} gave {e:?}");
+        }
+    }
+}
