@@ -19,9 +19,20 @@ pub fn warm_up() {
 
 const EMOJI: &[&str] = &["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji"];
 const TEXT: &[&str] = &[
-    "Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", "Segoe UI Symbol", "Apple Symbols",
-    "Microsoft YaHei", "Yu Gothic", "Malgun Gothic", "PingFang SC", "Hiragino Sans",
-    "Apple SD Gothic Neo", "Noto Sans CJK SC", "Segoe UI",
+    "Cascadia Mono",
+    "Consolas",
+    "Menlo",
+    "DejaVu Sans Mono",
+    "Segoe UI Symbol",
+    "Apple Symbols",
+    "Microsoft YaHei",
+    "Yu Gothic",
+    "Malgun Gothic",
+    "PingFang SC",
+    "Hiragino Sans",
+    "Apple SD Gothic Neo",
+    "Noto Sans CJK SC",
+    "Segoe UI",
 ];
 
 #[derive(Clone)]
@@ -57,11 +68,20 @@ pub struct Cell {
     pub w: f32,
     pub h: f32,
     pub baseline: f32,
+    pub glyph_h: f32,
     pub stroke: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UiFont {
+    Medium,
+    SemiBold,
+    Icons,
 }
 
 pub struct Fonts {
     faces: [Face; 4],
+    ui: [Face; 3],
     symbols: Face,
     fallbacks: HashMap<char, Option<Face>>,
     scaler: ScaleContext,
@@ -71,10 +91,10 @@ impl Fonts {
     pub fn new(family: &str) -> (Self, Option<String>) {
         let bundled = || {
             [
-                &include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")[..],
-                include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
-                include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf"),
-                include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+                &include_bytes!("../assets/fonts/SplineSansMono-Regular.ttf")[..],
+                include_bytes!("../assets/fonts/SplineSansMono-SemiBold.ttf"),
+                include_bytes!("../assets/fonts/SplineSansMono-Italic.ttf"),
+                include_bytes!("../assets/fonts/SplineSansMono-SemiBoldItalic.ttf"),
             ]
             .map(|data| Face::new(data, 0).expect("bundled font"))
         };
@@ -94,14 +114,21 @@ impl Fonts {
             match (installed(false, false), installed(true, false), installed(false, true), installed(true, true)) {
                 (Some(a), Some(b), Some(c), Some(d)) => [a, b, c, d],
                 _ => {
-                    notice = Some(format!("The font \"{family}\" is not installed. Using JetBrains Mono."));
+                    notice = Some(format!("The font \"{family}\" is not installed. Using Spline Sans Mono."));
                     bundled()
                 }
             }
         };
+        let ui = [
+            &include_bytes!("../assets/fonts/InstrumentSans-Medium.ttf")[..],
+            include_bytes!("../assets/fonts/InstrumentSans-SemiBold.ttf"),
+            include_bytes!("../assets/fonts/MaterialSymbols-ffs.ttf"),
+        ]
+        .map(|data| Face::new(data, 0).expect("bundled font"));
         let symbols = include_bytes!("../assets/fonts/SymbolsNerdFontMono-Regular.ttf");
         let fonts = Self {
             faces,
+            ui,
             symbols: Face::new(symbols, 0).expect("bundled font"),
             fallbacks: HashMap::new(),
             scaler: ScaleContext::new(),
@@ -114,13 +141,27 @@ impl Fonts {
         let m = font.metrics(&[]).scale(px);
         let w = font.glyph_metrics(&[]).scale(px).advance_width(font.charmap().map('M'));
         let natural = m.ascent + m.descent + m.leading;
-        let h = (natural * line_height).round().max(1.0);
+        let h = (px * line_height).round().max(1.0);
         Cell {
             w: w.round().max(1.0),
             h,
             baseline: ((h - natural) / 2.0 + m.leading / 2.0 + m.ascent).round(),
+            glyph_h: (px * 0.95).round(),
             stroke: m.stroke_size.round().max(1.0),
         }
+    }
+
+    pub fn ui_advance(&self, c: char, font: UiFont, px: f32) -> Option<f32> {
+        let font = self.ui[font as usize].font();
+        let glyph = font.charmap().map(c);
+        (glyph != 0).then(|| font.glyph_metrics(&[]).scale(px).advance_width(glyph))
+    }
+
+    pub fn ui_raster(&mut self, c: char, font: UiFont, px: f32) -> Option<Image> {
+        let font = self.ui[font as usize].font();
+        let glyph = font.charmap().map(c);
+        let mut scaler = self.scaler.builder(font).size(px).build();
+        Render::new(&[Source::Outline]).format(Format::Alpha).render(&mut scaler, glyph)
     }
 
     pub fn raster(&mut self, c: char, variant: Variant, px: f32, cell: Cell, span: u32) -> Option<Image> {
@@ -163,13 +204,16 @@ impl Fonts {
 fn find_installed(c: char, span: u32) -> Option<Face> {
     let has = |id| {
         SYSTEM
-            .with_face_data(id, |data, i| FontRef::from_index(data, i as usize).is_some_and(|f| f.charmap().map(c) != 0))
+            .with_face_data(id, |data, i| {
+                FontRef::from_index(data, i as usize).is_some_and(|f| f.charmap().map(c) != 0)
+            })
             .unwrap_or(false)
     };
     let preferred = if span == 2 { [EMOJI, TEXT] } else { [TEXT, EMOJI] };
-    let named = preferred.into_iter().flatten().filter_map(|name| {
-        SYSTEM.query(&Query { families: &[Family::Name(name)], ..Query::default() })
-    });
+    let named = preferred
+        .into_iter()
+        .flatten()
+        .filter_map(|name| SYSTEM.query(&Query { families: &[Family::Name(name)], ..Query::default() }));
     let id = named.chain(SYSTEM.faces().map(|f| f.id)).find(|&id| has(id))?;
     Face::installed(id)
 }
@@ -184,7 +228,7 @@ mod tests {
     fn bundled_fonts_cover_text_and_prompt_icons() {
         let (mut fonts, notice) = Fonts::new("");
         assert!(notice.is_none());
-        let cell = fonts.cell(16.0, 1.0);
+        let cell = fonts.cell(16.0, 1.7);
         assert!(cell.w >= 8.0 && cell.h > cell.baseline && cell.baseline > 0.0, "{cell:?}");
         for c in ['g', '\u{e0a0}', '\u{f09b}', '\u{f07b}'] {
             let image = fonts.raster(c, PLAIN, 16.0, cell, 1).unwrap();
