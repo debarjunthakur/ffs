@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use swash::scale::image::Content;
+use swash::scale::image::{Content, Image};
 
-use crate::font::{Cell, Fonts, Variant};
+use crate::font::{Cell, Fonts, UiFont, Variant};
 use crate::theme::Rgb;
 
 const ATLAS: u32 = 2048;
@@ -15,7 +15,10 @@ pub struct Quad {
     uv: [f32; 4],
     color: [u8; 4],
     kind: u32,
+    shape: [f32; 4],
 }
+
+pub type Rect = [f32; 4];
 
 #[derive(Clone, Copy)]
 struct Glyph {
@@ -28,12 +31,19 @@ struct Glyph {
 }
 
 #[derive(PartialEq, Eq, Hash)]
-struct GlyphKey {
-    c: char,
-    variant: Variant,
-    px: u32,
-    cell: (u32, u32),
-    span: u32,
+enum GlyphKey {
+    Text {
+        c: char,
+        variant: Variant,
+        px: u32,
+        cell: (u32, u32),
+        span: u32,
+    },
+    Ui {
+        c: char,
+        font: UiFont,
+        px: u32,
+    },
 }
 
 pub struct Gpu {
@@ -88,13 +98,10 @@ impl Gpu {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: size_of::<Quad>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm8x4, 3 => Uint32],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm8x4, 3 => Uint32, 4 => Float32x4],
                 })],
             },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
             depth_stencil: None,
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
@@ -140,7 +147,14 @@ impl Gpu {
         });
         crate::trace("pipeline");
         Ok(Self {
-            instance, adapter, device, queue, format, pipeline, atlas_group, atlas,
+            instance,
+            adapter,
+            device,
+            queue,
+            format,
+            pipeline,
+            atlas_group,
+            atlas,
             glyphs: HashMap::new(),
             next: (0, 0),
             row: 0,
@@ -156,11 +170,24 @@ impl Gpu {
     }
 
     fn glyph(&mut self, fonts: &mut Fonts, c: char, variant: Variant, px: f32, cell: Cell, span: u32) -> Option<Glyph> {
-        let key = GlyphKey { c, variant, px: px.to_bits(), cell: (cell.w as u32, cell.h as u32), span };
+        let key = GlyphKey::Text { c, variant, px: px.to_bits(), cell: (cell.w as u32, cell.h as u32), span };
         if let Some(glyph) = self.glyphs.get(&key) {
             return *glyph;
         }
         let image = fonts.raster(c, variant, px, cell, span);
+        self.store(key, image)
+    }
+
+    fn ui_glyph(&mut self, fonts: &mut Fonts, c: char, font: UiFont, px: f32) -> Option<Glyph> {
+        let key = GlyphKey::Ui { c, font, px: px.to_bits() };
+        if let Some(glyph) = self.glyphs.get(&key) {
+            return *glyph;
+        }
+        let image = fonts.ui_raster(c, font, px);
+        self.store(key, image)
+    }
+
+    fn store(&mut self, key: GlyphKey, image: Option<Image>) -> Option<Glyph> {
         let glyph = image.filter(|i| i.placement.width > 0 && i.placement.height > 0).and_then(|image| {
             let (w, h) = (image.placement.width, image.placement.height);
             // 1px gap against sampling bleed.
@@ -222,7 +249,7 @@ impl<'a> Frame<'a> {
         Self { gpu, fonts, cell, px, size, under: Vec::new(), over: Vec::new() }
     }
 
-    fn quad(&self, [x, y, w, h]: [f32; 4], uv: [f32; 4], color: Rgb, kind: u32) -> Quad {
+    fn quad(&self, [x, y, w, h]: Rect, uv: [f32; 4], color: Rgb, kind: u32) -> Quad {
         let nx = |v: f32| v / self.size.0 * 2.0 - 1.0;
         let ny = |v: f32| 1.0 - v / self.size.1 * 2.0;
         Quad {
@@ -230,11 +257,12 @@ impl<'a> Frame<'a> {
             uv,
             color: [color[0], color[1], color[2], 255],
             kind,
+            shape: [w, h, 0.0, 0.0],
         }
     }
 
-    pub fn background(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgb) {
-        let quad = self.quad([x, y, w, h], [0.0; 4], color, 0);
+    pub fn background(&mut self, rect: Rect, color: Rgb) {
+        let quad = self.quad(rect, [0.0; 4], color, 0);
         if let Some(last) = self.under.last_mut()
             && last.color == quad.color
             && last.rect[2] == quad.rect[0]
@@ -242,14 +270,62 @@ impl<'a> Frame<'a> {
             && last.rect[3] == quad.rect[3]
         {
             last.rect[2] = quad.rect[2];
+            last.shape[0] += rect[2];
         } else {
             self.under.push(quad);
         }
     }
 
-    pub fn line(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgb) {
-        let quad = self.quad([x, y, w, h], [0.0; 4], color, 0);
+    pub fn fill(&mut self, rect: Rect, radius: f32, color: Rgb) {
+        self.fade(rect, radius, 0.0, color, 255);
+    }
+
+    pub fn fade(&mut self, [x, y, w, h]: Rect, radius: f32, soft: f32, color: Rgb, alpha: u8) {
+        let mut quad = self.quad([x - soft, y - soft, w + 2.0 * soft, h + 2.0 * soft], [0.0; 4], color, 0);
+        quad.shape = [w, h, radius, soft];
+        quad.color[3] = alpha;
         self.over.push(quad);
+    }
+
+    pub fn icon(&mut self, icon: char, x: f32, y: f32, px: f32, color: Rgb) {
+        if let Some(g) = self.gpu.ui_glyph(self.fonts, icon, UiFont::Icons, px) {
+            let rect = [(x - g.w / 2.0).round(), (y - g.h / 2.0).round(), g.w, g.h];
+            let quad = self.quad(rect, g.uv, color, g.kind);
+            self.over.push(quad);
+        }
+    }
+
+    pub fn label_width(&self, text: &str, font: UiFont, px: f32) -> f32 {
+        text.chars().map(|c| self.advance(c, font, px)).sum()
+    }
+
+    fn advance(&self, c: char, font: UiFont, px: f32) -> f32 {
+        self.fonts.ui_advance(c, font, px).unwrap_or_else(|| self.fonts.cell(px, 1.0).w * wide(c) as f32)
+    }
+
+    pub fn label(&mut self, text: &str, (x, y): (f32, f32), font: UiFont, px: f32, color: Rgb, room: f32) -> f32 {
+        let fits = self.label_width(text, font, px) <= room;
+        let end = if fits { f32::MAX } else { x + room - self.advance('…', font, px) };
+        let baseline = (y + px * 0.35).round();
+        let mut at = x;
+        for c in text.chars() {
+            let next = at + self.advance(c, font, px);
+            if next > end {
+                return self.label("…", (at, y), font, px, color, f32::MAX);
+            }
+            let glyph = if self.fonts.ui_advance(c, font, px).is_some() {
+                self.gpu.ui_glyph(self.fonts, c, font, px)
+            } else {
+                let cell = self.fonts.cell(px, 1.0);
+                self.gpu.glyph(self.fonts, c, Variant { bold: false, italic: false }, px, cell, wide(c))
+            };
+            if let Some(g) = glyph {
+                let quad = self.quad([(at + g.left).round(), baseline + g.top, g.w, g.h], g.uv, color, g.kind);
+                self.over.push(quad);
+            }
+            at = next;
+        }
+        at
     }
 
     pub fn char(&mut self, c: char, x: f32, y: f32, color: Rgb, variant: Variant, span: u32) {
@@ -271,16 +347,13 @@ impl<'a> Frame<'a> {
         }
     }
 
-    pub fn text(&mut self, s: &str, x: f32, y: f32, max: usize, color: Rgb) {
-        let count = s.chars().count();
-        for (i, c) in s.chars().take(max).enumerate() {
-            let c = if i + 1 == max && count > max { '…' } else { c };
-            self.char(c, x + i as f32 * self.cell.w, y, color, Variant { bold: false, italic: false }, 1);
-        }
-    }
-
     pub fn finish(mut self) -> Vec<Quad> {
         self.under.append(&mut self.over);
         self.under
     }
+}
+
+// Rough, only used outside the grid.
+pub fn wide(c: char) -> u32 {
+    if c < '\u{1100}' || ('\u{2000}'..'\u{2e80}').contains(&c) { 1 } else { 2 }
 }
