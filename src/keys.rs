@@ -6,18 +6,17 @@ pub fn encode(key: &Key, text: Option<&str>, mods: ModifiersState, mode: TermMod
     let m = 1 + shift as u8 + 2 * alt as u8 + 4 * ctrl as u8;
     let esc = |s: &str| Some(if alt { format!("\x1b{s}") } else { s.to_owned() }.into_bytes());
     let letter = |c: char| {
-        Some(match m {
-            1 if mode.contains(TermMode::APP_CURSOR) => format!("\x1bO{c}"),
-            1 => format!("\x1b[{c}"),
-            _ => format!("\x1b[1;{m}{c}"),
-        }.into_bytes())
+        Some(
+            match m {
+                1 if mode.contains(TermMode::APP_CURSOR) => format!("\x1bO{c}"),
+                1 => format!("\x1b[{c}"),
+                _ => format!("\x1b[1;{m}{c}"),
+            }
+            .into_bytes(),
+        )
     };
-    let tilde = |n: u8| {
-        Some(if m == 1 { format!("\x1b[{n}~") } else { format!("\x1b[{n};{m}~") }.into_bytes())
-    };
-    let f1_4 = |c: char| {
-        Some(if m == 1 { format!("\x1bO{c}") } else { format!("\x1b[1;{m}{c}") }.into_bytes())
-    };
+    let tilde = |n: u8| Some(if m == 1 { format!("\x1b[{n}~") } else { format!("\x1b[{n};{m}~") }.into_bytes());
+    let f1_4 = |c: char| Some(if m == 1 { format!("\x1bO{c}") } else { format!("\x1b[1;{m}{c}") }.into_bytes());
 
     match key {
         Key::Named(named) => match named {
@@ -75,7 +74,15 @@ pub fn encode(key: &Key, text: Option<&str>, mods: ModifiersState, mode: TermMod
     }
 }
 
-pub fn mouse(button: u8, pressed: bool, moved: bool, col: usize, line: usize, mods: ModifiersState, mode: TermMode) -> Option<Vec<u8>> {
+pub fn mouse(
+    button: u8,
+    pressed: bool,
+    moved: bool,
+    col: usize,
+    line: usize,
+    mods: ModifiersState,
+    mode: TermMode,
+) -> Option<Vec<u8>> {
     let code = button + 32 * moved as u8 + 8 * mods.alt_key() as u8 + 16 * mods.control_key() as u8;
     if mode.contains(TermMode::SGR_MOUSE) {
         let end = if pressed { 'M' } else { 'm' };
