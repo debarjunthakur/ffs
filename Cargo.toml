@@ -11,6 +11,7 @@ dirs = "7.0.0"
 fontdb = "0.24.0"
 interprocess = "2.4.11"
 notify = "9.0.0"
+notify-rust = "4.19.0"
 pollster = "1.0.3"
 serde = { version = "1.0.230", features = ["derive"] }
 polling = "3"
