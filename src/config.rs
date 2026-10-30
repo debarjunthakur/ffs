@@ -11,6 +11,9 @@ pub struct Config {
     pub scrollback: usize,
     pub padding: f32,
     pub background: bool,
+    pub notifications: bool,
+    pub shell_integration: bool,
+    pub cursor_blink: bool,
     pub font: Font,
     pub shell: Option<Shell>,
 }
@@ -34,10 +37,13 @@ pub struct Shell {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            theme: "tornedo".into(),
+            theme: "ffs".into(),
             scrollback: 10_000,
-            padding: 8.0,
+            padding: 24.0,
             background: true,
+            notifications: true,
+            shell_integration: true,
+            cursor_blink: true,
             font: Font::default(),
             shell: None,
         }
@@ -46,7 +52,7 @@ impl Default for Config {
 
 impl Default for Font {
     fn default() -> Self {
-        Self { family: String::new(), size: 16.0, line_height: 1.0 }
+        Self { family: String::new(), size: 13.0, line_height: 1.7 }
     }
 }
 
@@ -101,7 +107,7 @@ mod tests {
     fn partial_files_keep_defaults() {
         assert_eq!(Config::parse("").unwrap(), Config::default());
         let c = Config::parse("theme = \"nord\"\n[font]\nsize = 14\n[shell]\nprogram = \"fish\"").unwrap();
-        assert_eq!((c.theme.as_str(), c.font.size, c.font.line_height), ("nord", 14.0, 1.0));
+        assert_eq!((c.theme.as_str(), c.font.size, c.font.line_height), ("nord", 14.0, 1.7));
         assert_eq!(c.shell.unwrap(), Shell { program: "fish".into(), args: vec![] });
         Config::default().theme();
     }

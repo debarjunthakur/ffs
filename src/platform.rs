@@ -16,6 +16,16 @@ pub fn let_others_take_focus() {
     }
 }
 
+pub fn notify(title: &str, text: &str) {
+    let mut message = notify_rust::Notification::new();
+    message.summary(title).body(text).appname("ffs");
+    std::thread::spawn(move || {
+        if let Err(e) = message.show() {
+            eprintln!("ffs: could not show a notification: {e}");
+        }
+    });
+}
+
 pub fn fill(window: &winit::window::Window, color: crate::theme::Rgb) {
     #[cfg(windows)]
     unsafe {

@@ -10,7 +10,87 @@ pub struct Theme {
     pub ansi: [Rgb; 8],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ui {
+    pub bar: Rgb,
+    pub raised: Rgb,
+    pub hover: Rgb,
+    pub back: Rgb,
+    pub pressed: Rgb,
+    pub muted: Rgb,
+    pub line: Rgb,
+    pub on_accent: Rgb,
+    pub alert: Rgb,
+    pub danger: Rgb,
+    pub danger_bg: Rgb,
+}
+
+pub fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
+    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * amount).round() as u8)
+}
+
+fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let light = |c: Rgb| {
+        let [r, g, b] = c.map(|v| (v as f32 / 255.0).powf(2.2));
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
 impl Theme {
+    pub fn text_on(&self, bg: Rgb) -> Rgb {
+        let usual = contrast(self.fg, bg);
+        if usual < 4.5 && contrast(self.bg, bg) > usual { self.bg } else { self.fg }
+    }
+
+    pub fn ui(&self) -> Ui {
+        match self.name {
+            "ffs" => Ui {
+                bar: [240, 245, 236],
+                raised: [234, 239, 230],
+                hover: [228, 234, 225],
+                back: [246, 251, 242],
+                pressed: [218, 230, 215],
+                muted: [63, 73, 63],
+                line: mix(self.bg, [190, 202, 188], 0.5),
+                on_accent: [255, 255, 255],
+                alert: [172, 52, 0],
+                danger: [147, 0, 10],
+                danger_bg: [255, 218, 214],
+            },
+            "ffsdark" => Ui {
+                bar: [24, 29, 23],
+                raised: [27, 33, 27],
+                hover: [38, 43, 38],
+                back: [15, 21, 16],
+                pressed: [63, 73, 63],
+                muted: [190, 202, 188],
+                line: mix(self.bg, [63, 73, 63], 0.6),
+                on_accent: [0, 57, 22],
+                alert: [255, 181, 157],
+                danger: [255, 218, 214],
+                danger_bg: [147, 0, 10],
+            },
+            _ => {
+                let up = |amount| mix(self.bg, self.fg, amount);
+                Ui {
+                    bar: up(0.05),
+                    raised: up(0.1),
+                    hover: up(0.16),
+                    back: up(0.03),
+                    pressed: up(0.22),
+                    muted: up(0.7),
+                    line: up(0.14),
+                    on_accent: self.text_on(self.accent),
+                    alert: self.ansi[3],
+                    danger: self.ansi[1],
+                    danger_bg: mix(self.bg, self.ansi[1], 0.25),
+                }
+            }
+        }
+    }
+
     pub fn find(name: &str) -> Option<&'static Theme> {
         THEMES.iter().find(|t| t.name == name)
     }
@@ -32,6 +112,10 @@ impl Theme {
 
 #[rustfmt::skip]
 pub static THEMES: &[Theme] = &[
+    Theme { name: "ffs", bg: [255, 255, 255], fg: [24, 29, 23], dim: [111, 122, 110], selection: [200, 225, 203], accent: [0, 101, 44],
+        ansi: [[24, 29, 23], [186, 26, 26], [0, 101, 44], [172, 52, 0], [47, 111, 191], [151, 52, 74], [0, 105, 110], [111, 122, 110]] },
+    Theme { name: "ffsdark", bg: [10, 15, 10], fg: [223, 228, 219], dim: [136, 148, 135], selection: [49, 69, 52], accent: [121, 219, 141],
+        ansi: [[49, 54, 48], [255, 180, 171], [121, 219, 141], [255, 181, 157], [148, 190, 245], [255, 178, 189], [130, 213, 218], [190, 202, 188]] },
     Theme { name: "tornedo", bg: [14, 14, 17], fg: [232, 232, 234], dim: [143, 114, 37], selection: [58, 51, 32], accent: [242, 193, 78],
         ansi: [[38, 38, 46], [217, 106, 95], [127, 191, 127], [242, 193, 78], [111, 159, 216], [169, 140, 196], [95, 176, 192], [232, 232, 234]] },
     Theme { name: "mocha", bg: [30, 30, 46], fg: [205, 214, 244], dim: [127, 132, 156], selection: [69, 71, 90], accent: [249, 226, 175],
@@ -139,8 +223,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_is_readable_on_colored_backgrounds() {
+        let t = Theme::find("ffs").unwrap();
+        assert_eq!(t.text_on(t.ansi[4]), t.bg);
+        assert_eq!(t.text_on(t.bg), t.fg);
+        assert_eq!(t.text_on(t.selection), t.fg);
+    }
+
+    #[test]
     fn palette() {
-        assert_eq!(THEMES.len(), 50);
+        assert_eq!(THEMES.len(), 52);
         let t = Theme::find("dracula").unwrap();
         assert_eq!(t.indexed(1), [255, 85, 85]);
         assert_eq!(t.indexed(16), [0, 0, 0]);

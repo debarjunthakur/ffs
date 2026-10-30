@@ -59,8 +59,7 @@ pub fn serve(on_request: impl Fn(Request) + Send + 'static) -> io::Result<()> {
     let address = address()?;
     #[cfg(unix)]
     let _ = std::fs::remove_file(&address);
-    let listener: Listener =
-        ListenerOptions::new().name(address.to_fs_name::<GenericFilePath>()?).create_sync()?;
+    let listener: Listener = ListenerOptions::new().name(address.to_fs_name::<GenericFilePath>()?).create_sync()?;
     std::thread::Builder::new().name("requests".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream.take(64 * 1024));

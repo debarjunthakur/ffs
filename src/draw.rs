@@ -1,13 +1,15 @@
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Point};
+use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::term::{Term, point_to_viewport};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 
-use crate::font::Variant;
-use crate::gpu::Frame;
-use crate::theme::{Rgb, Theme};
+use crate::blocks::{self, Blocks, Row};
+use crate::font::{UiFont, Variant};
+use crate::gpu::{Frame, Rect, wide};
+use crate::theme::{Rgb, Theme, Ui};
 
 const PLAIN: Variant = Variant { bold: false, italic: false };
 
@@ -40,106 +42,176 @@ fn dim(c: Rgb) -> Rgb {
     c.map(|v| (v as u16 * 2 / 3) as u8)
 }
 
-pub fn terminal<T: EventListener>(
-    frame: &mut Frame,
-    term: &Term<T>,
-    theme: &Theme,
-    at: (f32, f32),
-    focused: bool,
-    preedit: &str,
-) {
+pub struct Pane<'a, T> {
+    pub term: &'a Term<T>,
+    pub blocks: &'a Blocks,
+    pub rows: &'a [Row],
+    pub area: Rect,
+    pub at: (f32, f32),
+    pub active: bool,
+    pub focused: bool,
+    pub cursor_on: bool,
+    pub preedit: &'a str,
+    pub scale: f32,
+}
+
+pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &Theme, ui: &Ui) {
+    let Pane { term, blocks, rows, area, at, .. } = *pane;
     let content = term.renderable_content();
-    let (colors, cell) = (content.colors, frame.cell);
+    let (colors, cell, grid) = (content.colors, frame.cell, term.grid());
     let default_bg = table_color(NamedColor::Background as usize, colors, theme);
-    if default_bg != theme.bg {
-        frame.background(0.0, 0.0, frame.size.0, frame.size.1, default_bg);
+    let own_bg = default_bg == theme.bg;
+    frame.background(area, if own_bg && !pane.active { ui.back } else { default_bg });
+    let y_of = |i: usize| at.1 + i as f32 * cell.h;
+    for (i, row) in rows.iter().enumerate() {
+        if row.block.is_some() && row.block == blocks.selected {
+            frame.background([area[0], y_of(i), area[2], cell.h], ui.raised);
+        }
     }
+
     let cursor = content.cursor;
     let shape = match cursor.shape {
         CursorShape::Hidden => CursorShape::Hidden,
-        _ if !focused => CursorShape::HollowBlock,
+        _ if !pane.focused => CursorShape::HollowBlock,
+        _ if !pane.cursor_on => CursorShape::Hidden,
         shape => shape,
     };
     let mut cursor_span = 1;
 
-    for item in content.display_iter {
-        let flags = item.cell.flags;
-        let Some(view) = point_to_viewport(content.display_offset, item.point) else { continue };
-        let (x, y) = (at.0 + view.column.0 as f32 * cell.w, at.1 + view.line as f32 * cell.h);
-        let span = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+    for (i, row) in rows.iter().enumerate() {
+        let y = y_of(i);
+        for column in 0..term.columns() {
+            let item = &grid[row.line][Column(column)];
+            let point = Point::new(row.line, Column(column));
+            let flags = item.flags;
+            let x = at.0 + column as f32 * cell.w;
+            let span = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            let mut variant = Variant { bold: flags.contains(Flags::BOLD), italic: flags.contains(Flags::ITALIC) };
 
-        let mut fg = color(item.cell.fg, colors, theme);
-        let mut bg = color(item.cell.bg, colors, theme);
-        if flags.contains(Flags::DIM) {
-            fg = dim(fg);
-        }
-        if flags.contains(Flags::INVERSE) {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        if content.selection.is_some_and(|s| s.contains(item.point)) {
-            bg = theme.selection;
-        }
-        if bg != default_bg {
-            frame.background(x, y, cell.w, cell.h, bg);
-        }
-        if item.point == cursor.point {
-            cursor_span = span;
-            if shape == CursorShape::Block {
-                fg = default_bg;
+            let mut fg = color(item.fg, colors, theme);
+            let mut bg = color(item.bg, colors, theme);
+            if item.extra.is_some() && item.fg == Color::Named(NamedColor::Foreground) && blocks::is_prompt(item) {
+                fg = theme.accent;
+                variant.bold = true;
+            } else if item.fg == Color::Named(NamedColor::Foreground) && bg != default_bg {
+                fg = theme.text_on(bg);
             }
-        }
-        if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN) {
-            continue;
-        }
+            if flags.contains(Flags::DIM) {
+                fg = dim(fg);
+            }
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if content.selection.is_some_and(|s| s.contains(point)) {
+                bg = theme.selection;
+            }
+            if bg != default_bg {
+                frame.background([x, y, cell.w, cell.h], bg);
+            }
+            if point == cursor.point {
+                cursor_span = span;
+                if shape == CursorShape::Block {
+                    fg = default_bg;
+                }
+            }
+            if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN) {
+                continue;
+            }
 
-        let variant = Variant { bold: flags.contains(Flags::BOLD), italic: flags.contains(Flags::ITALIC) };
-        frame.char(item.cell.c, x, y, fg, variant, span);
-        for &mark in item.cell.zerowidth().unwrap_or_default() {
-            // Joiners and variation selectors have no glyph.
-            if !matches!(mark, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}') {
-                frame.mark(mark, x, y, fg, variant, span);
+            frame.char(item.c, x, y, fg, variant, span);
+            for &mark in item.zerowidth().unwrap_or_default() {
+                // Joiners and variation selectors have no glyph.
+                if !matches!(mark, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}') {
+                    frame.mark(mark, x, y, fg, variant, span);
+                }
             }
-        }
-        if flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT) {
-            let under = item.cell.underline_color().map_or(fg, |c| color(c, colors, theme));
-            decorate(frame, flags, (x, y), cell.w * span as f32, fg, under);
+            if flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT) {
+                let under = item.underline_color().map_or(fg, |c| color(c, colors, theme));
+                decorate(frame, flags, (x, y), cell.w * span as f32, fg, under);
+            }
         }
     }
 
-    let Some(view) =
-        point_to_viewport(content.display_offset, cursor.point).filter(|v| v.line < term.screen_lines())
-    else {
-        return;
-    };
-    let (mut x, y) = (at.0 + view.column.0 as f32 * cell.w, at.1 + view.line as f32 * cell.h);
+    block_marks(frame, pane, theme, ui);
+
+    let Some(i) = rows.iter().position(|r| r.line == cursor.point.line) else { return };
+    let (mut x, y) = (at.0 + cursor.point.column.0 as f32 * cell.w, y_of(i));
     let (h, t) = (cell.h, cell.stroke);
 
-    for c in preedit.chars() {
-        // Rough, only used outside the grid.
-        let span = if c.is_ascii() { 1 } else { 2 };
+    for c in pane.preedit.chars() {
+        let span = wide(c);
         let w = cell.w * span as f32;
-        frame.line(x, y, w, h, theme.selection);
+        frame.fill([x, y, w, h], 0.0, theme.selection);
         frame.char(c, x, y, theme.fg, PLAIN, span);
-        frame.line(x, y + h - t, w, t, theme.accent);
+        frame.fill([x, y + h - t, w, t], 0.0, theme.accent);
         x += w;
     }
-    if !preedit.is_empty() {
+    if !pane.preedit.is_empty() {
         return;
     }
 
+    let (top, tall) = ((y + cell.baseline - cell.glyph_h).round(), (cell.glyph_h * 1.25).round());
     let w = cell.w * cursor_span as f32;
     let tint = table_color(NamedColor::Cursor as usize, colors, theme);
     match shape {
-        CursorShape::Block => frame.background(x, y, w, h, tint),
-        CursorShape::Underline => frame.line(x, y + h - 2.0 * t, w, 2.0 * t, tint),
-        CursorShape::Beam => frame.line(x, y, 2.0 * t, h, tint),
+        CursorShape::Block => frame.background([x, top, w, tall], tint),
+        CursorShape::Underline => frame.fill([x, top + tall - 2.0 * t, w, 2.0 * t], 0.0, tint),
+        CursorShape::Beam => frame.fill([x, top, 2.0 * t, tall], 0.0, tint),
         CursorShape::HollowBlock => {
-            frame.line(x, y, w, t, tint);
-            frame.line(x, y + h - t, w, t, tint);
-            frame.line(x, y, t, h, tint);
-            frame.line(x + w - t, y, t, h, tint);
+            for side in [[x, top, w, t], [x, top + tall - t, w, t], [x, top, t, tall], [x + w - t, top, t, tall]] {
+                frame.fill(side, 0.0, tint);
+            }
         }
         CursorShape::Hidden => {}
+    }
+}
+
+fn block_marks<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &Theme, ui: &Ui) {
+    let Pane { term, blocks, rows, at, scale: s, .. } = *pane;
+    let cell = frame.cell;
+    let cursor_line = term.grid().cursor.point.line;
+    let mut i = 0;
+    while i < rows.len() {
+        let id = rows[i].block;
+        let len = rows[i..].iter().take_while(|r| r.block == id).count();
+        let block = id.and_then(|id| blocks.get(id));
+        if let Some(block) = block.filter(|b| b.running() || b.took.is_some()) {
+            let color = match () {
+                _ if block.failed() => ui.alert,
+                _ if block.running() => theme.accent,
+                _ => ui.line,
+            };
+            let used = rows[i..i + len].iter().take_while(|r| !block.running() || r.line <= cursor_line).count();
+            let (y, h) = (at.1 + i as f32 * cell.h, used as f32 * cell.h);
+            frame.fill([at.0 - 13.0 * s, y + 3.0 * s, (3.0 * s).round(), h - 6.0 * s], 1.5 * s, color);
+
+            let head = &rows[i];
+            if head.head && block.took.is_some() {
+                let mut parts = Vec::new();
+                if head.hidden > 0 {
+                    parts.push(format!("{} {} hidden", head.hidden, if head.hidden == 1 { "line" } else { "lines" }));
+                }
+                if let Some(code) = block.exit.filter(|&code| code != 0) {
+                    parts.push(format!("exit {code}"));
+                }
+                parts.extend(block.took.map(blocks::time));
+                let px = 12.0 * s;
+                let line = &term.grid()[head.line];
+                let fits = |text: &String| {
+                    let cells = (frame.label_width(text, UiFont::Medium, px) / cell.w).ceil() as usize + 1;
+                    let first = term.columns().saturating_sub(cells);
+                    first > 0 && (first..term.columns()).all(|c| line[Column(c)].c == ' ')
+                };
+                if let Some(text) = [parts.join(" · "), parts.swap_remove(0)].into_iter().find(fits) {
+                    let w = frame.label_width(&text, UiFont::Medium, px);
+                    let right = at.0 + term.columns() as f32 * cell.w;
+                    let color = if block.failed() { ui.alert } else { theme.dim };
+                    let y = at.1 + (i as f32 + 0.5) * cell.h;
+                    frame.label(&text, (right - w, y), UiFont::Medium, px, color, f32::MAX);
+                }
+            }
+        }
+        i += len;
     }
 }
 
@@ -147,51 +219,26 @@ fn decorate(frame: &mut Frame, flags: Flags, (x, y): (f32, f32), w: f32, fg: Rgb
     let (t, h) = (frame.cell.stroke, frame.cell.h);
     let top = (y + frame.cell.baseline + 2.0 * t).min(y + h - t);
     if flags.contains(Flags::STRIKEOUT) {
-        frame.line(x, y + (frame.cell.baseline * 0.7).round(), w, t, fg);
+        frame.fill([x, y + frame.cell.baseline - (frame.cell.glyph_h * 0.35).round(), w, t], 0.0, fg);
     }
     if flags.contains(Flags::DOUBLE_UNDERLINE) {
-        frame.line(x, top - 2.0 * t, w, t, under);
-        frame.line(x, top, w, t, under);
+        frame.fill([x, top - 2.0 * t, w, t], 0.0, under);
+        frame.fill([x, top, w, t], 0.0, under);
     } else if flags.contains(Flags::UNDERCURL) {
         let step = (w / 4.0).ceil();
         for i in 0..4 {
             let x0 = x + i as f32 * step;
             let up = if i % 2 == 0 { 0.0 } else { t };
-            frame.line(x0, top - up, step.min(x + w - x0).max(0.0), t, under);
+            frame.fill([x0, top - up, step.min(x + w - x0).max(0.0), t], 0.0, under);
         }
     } else if flags.intersects(Flags::DOTTED_UNDERLINE | Flags::DASHED_UNDERLINE) {
         let dash = if flags.contains(Flags::DOTTED_UNDERLINE) { t } else { (w / 3.0).floor().max(t) };
         let mut x0 = x;
         while x0 < x + w {
-            frame.line(x0, top, dash.min(x + w - x0), t, under);
+            frame.fill([x0, top, dash.min(x + w - x0), t], 0.0, under);
             x0 += 2.0 * dash;
         }
     } else if flags.contains(Flags::UNDERLINE) {
-        frame.line(x, top, w, t, under);
+        frame.fill([x, top, w, t], 0.0, under);
     }
-}
-
-pub fn tabs(frame: &mut Frame, titles: &[&str], active: usize, tab_w: f32, height: f32, theme: &Theme) {
-    let cell = frame.cell;
-    let strip = [0, 1, 2].map(|i| ((theme.bg[i] as u16 + theme.selection[i] as u16) / 2) as u8);
-    frame.background(0.0, 0.0, frame.size.0, height, strip);
-    let room = ((tab_w / cell.w) as usize).saturating_sub(2);
-    for (i, title) in titles.iter().enumerate() {
-        let x = (i as f32 * tab_w).round();
-        if i == active {
-            frame.background(x, 0.0, tab_w.round(), height, theme.bg);
-            frame.line(x, 0.0, tab_w.round(), 2.0 * cell.stroke, theme.accent);
-        }
-        let color = if i == active { theme.fg } else { theme.dim };
-        frame.text(title, x + cell.w, ((height - cell.h) / 2.0).round(), room, color);
-    }
-}
-
-pub fn notice(frame: &mut Frame, text: &str, theme: &Theme) {
-    let cell = frame.cell;
-    let h = cell.h + 6.0;
-    let y = frame.size.1 - h;
-    frame.line(0.0, y, frame.size.0, h, theme.accent);
-    let room = ((frame.size.0 / cell.w) as usize).saturating_sub(2);
-    frame.text(text, cell.w, y + 3.0, room, theme.bg);
 }
