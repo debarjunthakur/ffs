@@ -1,18 +1,22 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod blocks;
 mod boxdraw;
+mod command;
 mod config;
 mod draw;
 mod font;
 mod gpu;
 mod keys;
+mod marks;
 mod platform;
-#[cfg(windows)]
 mod pty;
 mod resident;
 mod session;
+mod shell;
 mod theme;
+mod ui;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,6 +27,7 @@ use winit::event_loop::EventLoop;
 
 pub enum UserEvent {
     Term(u64, alacritty_terminal::event::Event),
+    Shell(u64, session::ShellEvent),
     GpuReady(Result<Box<gpu::Gpu>, String>),
     GpuLost,
     ConfigChanged,

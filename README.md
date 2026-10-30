@@ -22,9 +22,11 @@ Windows needs the MSVC toolchain with the C++ Build Tools. Build from PowerShell
 
 | keys (Cmd instead of Ctrl+Shift on macOS) | |
 |---|---|
+| Ctrl+Shift+K | command palette |
 | Ctrl+Shift+T, Ctrl+Shift+N | new tab, new window |
 | Ctrl+Tab, Ctrl+Shift+Tab | next tab, previous tab |
 | Ctrl+Shift+W | close |
+| Ctrl+Shift+D, Ctrl+Shift+J | split, other half |
 | Ctrl+Shift+C, Ctrl+Shift+V | copy, paste |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | text size |
 | Shift+PageUp, Shift+PageDown | scroll |
@@ -33,6 +35,21 @@ Shift selects text in programs that use the mouse.
 
 ffs stays in the background after the last window closes, so the next one opens at once.
 `background = false` turns that off.
+
+### Command blocks
+
+Every command shows its run time and exit code. Needs PowerShell, bash 4.4, zsh or fish, and works with oh-my-posh,
+starship and the like.
+
+| keys | |
+|---|---|
+| Ctrl+Shift+Up, Ctrl+Shift+Down | previous, next command |
+| Ctrl+Shift+O | copy its output |
+| Ctrl+Shift+E, or click the bar next to it | fold its output |
+| Ctrl+Shift+R | type it again |
+
+When ffs is in the background, it notifies you when a command that ran for 10 seconds ends, and when a program asks
+for attention.
 
 ## Settings
 
@@ -44,6 +61,8 @@ theme = "ffs"
 scrollback = 10000
 padding = 24
 background = true
+notifications = true
+shell_integration = true
 
 [font]
 family = ""             # any installed monospace font
