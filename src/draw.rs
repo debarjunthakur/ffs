@@ -1,13 +1,14 @@
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Point};
-use alacritty_terminal::term::Term;
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
+use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 
 use crate::blocks::{self, Blocks, Row};
 use crate::font::{UiFont, Variant};
+use crate::fx::{Effects, Light, Screen, Shown};
 use crate::gpu::{Frame, Rect, wide};
 use crate::theme::{Rgb, Theme, Ui};
 
@@ -52,6 +53,7 @@ pub struct Pane<'a, T> {
     pub focused: bool,
     pub cursor_on: bool,
     pub preedit: &'a str,
+    pub fx: &'a Effects,
     pub scale: f32,
 }
 
@@ -61,7 +63,7 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
     let (colors, cell, grid) = (content.colors, frame.cell, term.grid());
     let default_bg = table_color(NamedColor::Background as usize, colors, theme);
     let own_bg = default_bg == theme.bg;
-    frame.background(area, if own_bg && !pane.active { ui.back } else { default_bg });
+    frame.base(area, if own_bg && !pane.active { ui.back } else { default_bg });
     let y_of = |i: usize| at.1 + i as f32 * cell.h;
     for (i, row) in rows.iter().enumerate() {
         if row.block.is_some() && row.block == blocks.selected {
@@ -77,6 +79,8 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
         shape => shape,
     };
     let mut cursor_span = 1;
+    let history = term.history_size();
+    let mut moving = pane.fx.letters(history);
 
     for (i, row) in rows.iter().enumerate() {
         let y = y_of(i);
@@ -86,22 +90,7 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
             let flags = item.flags;
             let x = at.0 + column as f32 * cell.w;
             let span = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-            let mut variant = Variant { bold: flags.contains(Flags::BOLD), italic: flags.contains(Flags::ITALIC) };
-
-            let mut fg = color(item.fg, colors, theme);
-            let mut bg = color(item.bg, colors, theme);
-            if item.extra.is_some() && item.fg == Color::Named(NamedColor::Foreground) && blocks::is_prompt(item) {
-                fg = theme.accent;
-                variant.bold = true;
-            } else if item.fg == Color::Named(NamedColor::Foreground) && bg != default_bg {
-                fg = theme.text_on(bg);
-            }
-            if flags.contains(Flags::DIM) {
-                fg = dim(fg);
-            }
-            if flags.contains(Flags::INVERSE) {
-                std::mem::swap(&mut fg, &mut bg);
-            }
+            let (mut fg, mut bg, variant) = look(item, colors, default_bg, theme);
             if content.selection.is_some_and(|s| s.contains(point)) {
                 bg = theme.selection;
             }
@@ -118,7 +107,17 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
                 continue;
             }
 
-            frame.char(item.c, x, y, fg, variant, span);
+            match moving.remove(&(row.line.0, column)) {
+                Some((was, motion, true))
+                    if item.c == ' ' || item.c == was.c || flags.intersects(Flags::DIM | Flags::ITALIC) =>
+                {
+                    frame.moved(was, (x, y), &motion, ui.alert, pane.scale)
+                }
+                Some((was, motion, false)) if was.c == item.c => {
+                    frame.moved(Shown { color: fg, ..was }, (x, y), &motion, theme.accent, pane.scale);
+                }
+                _ => frame.char(item.c, x, y, fg, variant, span),
+            }
             for &mark in item.zerowidth().unwrap_or_default() {
                 // Joiners and variation selectors have no glyph.
                 if !matches!(mark, '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}') {
@@ -132,6 +131,7 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
         }
     }
 
+    lights(frame, pane, history, theme);
     block_marks(frame, pane, theme, ui);
 
     let Some(i) = rows.iter().position(|r| r.line == cursor.point.line) else { return };
@@ -163,6 +163,84 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
             }
         }
         CursorShape::Hidden => {}
+    }
+}
+
+fn look(item: &Cell, colors: &Colors, default_bg: Rgb, theme: &Theme) -> (Rgb, Rgb, Variant) {
+    let flags = item.flags;
+    let mut variant = Variant { bold: flags.contains(Flags::BOLD), italic: flags.contains(Flags::ITALIC) };
+    let mut fg = color(item.fg, colors, theme);
+    let mut bg = color(item.bg, colors, theme);
+    if item.extra.is_some() && item.fg == Color::Named(NamedColor::Foreground) && blocks::is_prompt(item) {
+        fg = theme.accent;
+        variant.bold = true;
+    } else if item.fg == Color::Named(NamedColor::Foreground) && bg != default_bg {
+        fg = theme.text_on(bg);
+    }
+    if flags.contains(Flags::DIM) {
+        fg = dim(fg);
+    }
+    if flags.contains(Flags::INVERSE) {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    (fg, bg, variant)
+}
+
+pub fn screen<T: EventListener>(term: &Term<T>, theme: &Theme, at_prompt: bool) -> Screen {
+    let content = term.renderable_content();
+    let (grid, columns) = (term.grid(), term.columns());
+    let default_bg = table_color(NamedColor::Background as usize, content.colors, theme);
+    let mut cells = Vec::with_capacity(columns * term.screen_lines());
+    let mut prompt = None;
+    for line in 0..term.screen_lines() {
+        for column in 0..columns {
+            let item = &grid[Line(line as i32)][Column(column)];
+            if at_prompt && item.extra.is_some() && blocks::is_prompt(item) {
+                prompt = Some(cells.len());
+            }
+            let hidden = item.flags.contains(Flags::HIDDEN);
+            let spacer = item.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+            let (color, _, variant) = look(item, content.colors, default_bg, theme);
+            let c = if spacer {
+                '\0'
+            } else if hidden {
+                ' '
+            } else {
+                item.c
+            };
+            cells.push(Shown { c, color, variant, span: if item.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 } });
+        }
+    }
+    let at = grid.cursor.point;
+    let cursor = at.line.0 as usize * columns + at.column.0;
+    Screen {
+        cells,
+        columns,
+        history: term.history_size(),
+        alternate: term.mode().contains(TermMode::ALT_SCREEN),
+        cursor,
+        cursor_visible: content.cursor.shape != CursorShape::Hidden,
+        input: prompt.map(|p| p + 1).filter(|&p| p <= cursor),
+    }
+}
+
+fn lights<T>(frame: &mut Frame, pane: &Pane<T>, history: usize, theme: &Theme) {
+    let (cell, at, s) = (frame.cell, pane.at, pane.scale);
+    for light in pane.fx.lights(history) {
+        match light {
+            Light::Spot { x, y, radius, hot, alpha } => {
+                let line = y.floor() as i32;
+                let Some(row) = pane.rows.iter().position(|r| r.line.0 == line) else { continue };
+                let y = row as f32 + y.rem_euclid(1.0);
+                let color = if hot { theme.ansi[1] } else { theme.accent };
+                frame.glow(at.0 + x * cell.w, at.1 + y * cell.h, radius * s, color, alpha);
+            }
+            Light::Cell { line, column, alpha } => {
+                let Some(row) = pane.rows.iter().position(|r| r.line.0 == line) else { continue };
+                let rect = [at.0 + column as f32 * cell.w, at.1 + row as f32 * cell.h, cell.w, cell.h];
+                frame.shine(rect, theme.accent, alpha);
+            }
+        }
     }
 }
 
