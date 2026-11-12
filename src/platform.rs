@@ -26,6 +26,40 @@ pub fn notify(title: &str, text: &str) {
     });
 }
 
+pub fn desktop_picture() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETDESKWALLPAPER, SystemParametersInfoW};
+        let mut path = [0u16; 1024];
+        let ok = unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, path.len() as u32, path.as_mut_ptr().cast(), 0) };
+        let len = path.iter().position(|&c| c == 0)?;
+        (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&path[..len]).into())
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+pub fn reduced_motion() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+        let mut on: i32 = 1;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) != 0 && on == 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+pub fn blur_behind(window: &winit::window::Window, on: bool) {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::{BackdropType, WindowExtWindows};
+        window.set_system_backdrop(if on { BackdropType::TransientWindow } else { BackdropType::None });
+    }
+    #[cfg(not(windows))]
+    window.set_blur(on);
+}
+
 pub fn fill(window: &winit::window::Window, color: crate::theme::Rgb) {
     #[cfg(windows)]
     unsafe {
