@@ -21,19 +21,22 @@ use crate::blocks::Row;
 use crate::command::{self, Command};
 use crate::config::Config;
 use crate::font::{Cell, Fonts};
-use crate::gpu::{Frame, Gpu, Quad, Rect};
+use crate::fx::{Effects, Pressed};
+use crate::gpu::{Frame, Gpu, Layers, Rect};
 use crate::resident::Request;
 use crate::session::{GridSize, Session, ShellEvent};
 use crate::ui::{self, Action};
 use crate::{UserEvent, blocks, draw, keys, platform, trace};
 
 const LONG: Duration = Duration::from_secs(10);
+const FRAME: Duration = Duration::from_millis(8);
 const BLINK: Duration = Duration::from_millis(500);
 const BLINK_FOR: Duration = Duration::from_secs(15);
 
 pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     config: Config,
+    config_broken: bool,
     fonts: Fonts,
     gpu: Option<Box<Gpu>>,
     windows: HashMap<WindowId, Win>,
@@ -59,6 +62,7 @@ struct Pane {
     rows: Vec<Row>,
     alert: bool,
     messaged: Option<Instant>,
+    fx: Effects,
 }
 
 struct Palette {
@@ -93,6 +97,8 @@ struct Win {
     wheel: f32,
     key_at: Option<Instant>,
     typed: Instant,
+    next_frame: Option<Instant>,
+    see_through: bool,
     opened: Instant,
     drawn: bool,
 }
@@ -238,6 +244,8 @@ impl Win {
     fn attach(&mut self, gpu: &Gpu) -> Result<(), String> {
         let surface = gpu.instance.create_surface(self.window.clone()).map_err(|e| e.to_string())?;
         let caps = surface.get_capabilities(&gpu.adapter);
+        let see_through = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied];
+        let alpha_mode = see_through.into_iter().find(|mode| self.see_through && caps.alpha_modes.contains(mode));
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
         } else {
@@ -249,7 +257,7 @@ impl Win {
             width: self.size.width.max(1),
             height: self.size.height.max(1),
             present_mode,
-            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            alpha_mode: alpha_mode.unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
             desired_maximum_frame_latency: 1,
             color_space: wgpu::SurfaceColorSpace::Auto,
@@ -264,10 +272,10 @@ impl Win {
         if self.hidden || self.size.width == 0 || self.size.height == 0 || self.surface.is_none() {
             return;
         }
-        let mut quads = self.quads(gpu, fonts, config, notice);
+        let mut layers = self.layers(gpu, fonts, config, notice);
         if gpu.full {
             gpu.clear_glyphs();
-            quads = self.quads(gpu, fonts, config, notice);
+            layers = self.layers(gpu, fonts, config, notice);
         }
 
         let Some((surface, surface_config)) = &mut self.surface else { return };
@@ -288,7 +296,7 @@ impl Win {
             }
         };
 
-        let bytes: &[u8] = bytemuck::cast_slice(&quads);
+        let bytes: &[u8] = bytemuck::cast_slice(&layers.quads);
         let vertices = match self.vertices.take() {
             Some(buffer) if buffer.size() >= bytes.len() as u64 => buffer,
             _ => gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -300,7 +308,6 @@ impl Win {
         };
         gpu.queue.write_buffer(&vertices, 0, bytes);
 
-        let [r, g, b] = config.theme().bg.map(|v| v as f64 / 255.0);
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
@@ -311,7 +318,7 @@ impl Win {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -320,15 +327,28 @@ impl Win {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&gpu.pipeline);
-            pass.set_bind_group(0, &gpu.atlas_group, &[]);
+            let (base, all) = (layers.base as u32, layers.quads.len() as u32);
             pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw(0..4, 0..quads.len() as u32);
+            pass.set_bind_group(0, &gpu.atlas_group, &[]);
+            pass.set_pipeline(&gpu.base_pipeline);
+            pass.draw(0..4, 0..base);
+            pass.set_pipeline(&gpu.pipeline);
+            let mut next = base;
+            if let Some((picture, _)) = gpu.wallpaper.as_ref().filter(|_| layers.picture) {
+                pass.set_bind_group(0, picture, &[]);
+                pass.draw(0..4, next..next + 1);
+                pass.set_bind_group(0, &gpu.atlas_group, &[]);
+                next += 1;
+            }
+            pass.draw(0..4, next..all);
         }
         self.vertices = Some(vertices);
         gpu.queue.submit(Some(encoder.finish()));
         self.window.pre_present_notify();
         gpu.queue.present(frame);
+
+        let animating = self.tab().is_some_and(|t| t.panes[t.visible()].iter().any(|p| p.fx.active()));
+        self.next_frame = animating.then(|| Instant::now() + FRAME);
 
         trace("frame");
         if !self.drawn {
@@ -340,7 +360,7 @@ impl Win {
         }
     }
 
-    fn quads(&mut self, gpu: &mut Gpu, fonts: &mut Fonts, config: &Config, notice: Option<&str>) -> Vec<Quad> {
+    fn layers(&mut self, gpu: &mut Gpu, fonts: &mut Fonts, config: &Config, notice: Option<&str>) -> Layers {
         let (theme, colors) = (config.theme(), config.theme().ui());
         let size = (self.size.width as f32, self.size.height as f32);
         let scale = self.scale();
@@ -367,6 +387,12 @@ impl Win {
         };
 
         let mut frame = Frame::new(gpu, fonts, self.cell, self.px, size);
+        if self.see_through {
+            frame.opacity = config.opacity as f32 / 100.0;
+        }
+        let (top, bottom) = ((ui::HEADER * scale).round(), (ui::STATUS * scale).round());
+        frame.picture([0.0, top, size.0, size.1 - top - bottom], 1.0 - config.wallpaper.transparency as f32 / 100.0);
+        let animate = config.animations.enabled.unwrap_or_else(|| !platform::reduced_motion());
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             let active = i == self.active;
             let dot = if tab.panes.iter().any(|p| p.alert) {
@@ -386,6 +412,11 @@ impl Win {
                 let term = pane.session.term.lock();
                 let blocks = pane.session.blocks();
                 pane.rows = blocks.rows(&term);
+                if animate {
+                    pane.fx.update(draw::screen(&term, theme, blocks.at_prompt()), &config.animations);
+                } else {
+                    pane.fx.clear();
+                }
                 let drawing = draw::Pane {
                     term: &term,
                     blocks: &blocks,
@@ -396,6 +427,7 @@ impl Win {
                     focused: focused && in_use,
                     cursor_on,
                     preedit: if focused { &self.preedit } else { "" },
+                    fx: &pane.fx,
                     scale,
                 };
                 draw::terminal(&mut frame, &drawing, theme, &colors);
@@ -458,6 +490,7 @@ impl App {
             _watcher: watch_config(proxy.clone()),
             proxy,
             config,
+            config_broken: config_error.is_some(),
             fonts,
             gpu: None,
             windows: HashMap::new(),
@@ -472,10 +505,14 @@ impl App {
     fn start_gpu(&self, event_loop: &ActiveEventLoop) {
         let display = event_loop.owned_display_handle();
         let proxy = self.proxy.clone();
+        let see_through = self.config.see_through();
         std::thread::spawn(move || {
             let start = |backends: wgpu::Backends| {
                 let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()));
                 descriptor.backends = wgpu::Backends::from_env().unwrap_or(backends);
+                if see_through {
+                    descriptor.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+                }
                 let lost = proxy.clone();
                 Gpu::new(descriptor, move || {
                     let _ = lost.send_event(UserEvent::GpuLost);
@@ -496,18 +533,24 @@ impl App {
         let attributes = Window::default_attributes()
             .with_title("ffs")
             .with_decorations(false)
+            .with_transparent(self.config.see_through())
             .with_min_inner_size(LogicalSize::new(480.0, 280.0))
             .with_inner_size(LogicalSize::new(1160.0, 720.0));
         #[cfg(windows)]
         let attributes = {
             use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
-            attributes.with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round)
+            attributes
+                .with_undecorated_shadow(true)
+                .with_corner_preference(CornerPreference::Round)
+                // Avoids a white backing surface when transparent.
+                .with_no_redirection_bitmap(self.config.see_through())
         };
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => return eprintln!("ffs: could not open a window: {e}"),
         };
         window.set_ime_allowed(true);
+        platform::blur_behind(&window, self.config.blur && self.config.see_through());
         trace("window");
         let mut win = Win {
             surface: None,
@@ -535,6 +578,8 @@ impl App {
             wheel: 0.0,
             key_at: None,
             typed: opened,
+            next_frame: None,
+            see_through: self.config.see_through(),
             opened,
             drawn: false,
         };
@@ -558,7 +603,16 @@ impl App {
         let (cell, (area, at, grid)) = (win.cell, win.place(&self.config, n - 1, n));
         self.next_session += 1;
         match Session::start(self.next_session, &self.config, dir, grid, cell, env, self.proxy.clone()) {
-            Ok(session) => Some(Pane { session, area, at, grid, rows: Vec::new(), alert: false, messaged: None }),
+            Ok(session) => Some(Pane {
+                session,
+                area,
+                at,
+                grid,
+                rows: Vec::new(),
+                alert: false,
+                messaged: None,
+                fx: Effects::default(),
+            }),
             Err(e) => {
                 self.notice = Some(e);
                 self.redraw_all();
@@ -627,14 +681,34 @@ impl App {
         folder.or_else(dirs::home_dir).unwrap_or_default()
     }
 
-    fn reload_config(&mut self) {
+    fn load_wallpaper(&mut self) {
+        let wallpaper = self.config.wallpaper.clone();
+        if wallpaper.image.is_empty() {
+            if let Some(gpu) = &mut self.gpu {
+                gpu.set_wallpaper(None);
+            }
+            return;
+        }
+        let (theme, proxy) = (self.config.theme(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let picture = crate::wallpaper::load(&wallpaper, theme);
+            let _ = proxy.send_event(UserEvent::Wallpaper(wallpaper, picture));
+        });
+    }
+
+    fn reload_config(&mut self, event_loop: &ActiveEventLoop) {
         let config = match Config::load() {
             Ok(config) => config,
             Err(e) => {
                 self.notice = Some(e);
+                self.config_broken = true;
                 return self.redraw_all();
             }
         };
+        if config == self.config && !self.config_broken {
+            return;
+        }
+        self.config_broken = false;
         self.notice = None;
         if config != self.config {
             if config.font.family != self.config.font.family {
@@ -643,13 +717,29 @@ impl App {
                     gpu.clear_glyphs();
                 }
             }
-            self.config = config;
+            let (old, config) = (std::mem::replace(&mut self.config, config.clone()), config);
+            if old.see_through() != config.see_through() {
+                self.notice = Some("The new opacity shows in the windows you open from now on.".into());
+                self.lose_gpu(event_loop);
+            } else if (&old.wallpaper, &old.theme) != (&config.wallpaper, &config.theme) {
+                self.load_wallpaper();
+            }
             for win in self.windows.values_mut() {
+                platform::blur_behind(&win.window, config.blur && win.see_through);
                 win.layout(&self.config, &self.fonts);
                 win.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.configure(&self.config));
             }
         }
         self.redraw_all();
+    }
+
+    fn lose_gpu(&mut self, event_loop: &ActiveEventLoop) {
+        for win in self.windows.values_mut() {
+            win.surface = None;
+            win.vertices = None;
+        }
+        self.gpu = None;
+        self.start_gpu(event_loop);
     }
 
     fn redraw_all(&self) {
@@ -858,13 +948,14 @@ impl App {
         if let Some(command) = shortcut {
             return self.run(event_loop, id, command);
         }
-        let Some(pane) = win.pane() else { return };
+        let Some(pane) = win.pane_mut() else { return };
         let mut term = pane.session.term.lock();
         let Some(bytes) = keys::encode(&event.logical_key, event.text.as_deref(), mods, *term.mode()) else { return };
         term.selection = None;
         term.scroll_display(Scroll::Bottom);
         drop(term);
         pane.session.blocks().selected = None;
+        pane.fx.press(pressed(&event.logical_key, mods), &self.config.animations);
         pane.session.write(bytes);
         win.key_at = Some(Instant::now());
         if self.notice.take().is_some() {
@@ -909,7 +1000,7 @@ impl App {
 
         let (Some((column, line, _)), Some((point, side))) = (win.mouse_cell(), win.mouse_point()) else { return };
         let (mods, reported) = (win.mods, win.reported);
-        let Some(pane) = win.pane() else { return };
+        let Some(pane) = win.pane_mut() else { return };
         let mut term = pane.session.term.lock();
         let mode = *term.mode();
         // Shift selects text even when the program uses the mouse.
@@ -936,7 +1027,12 @@ impl App {
         } else if term.selection.as_ref().is_some_and(Selection::is_empty) {
             term.selection = None;
         }
+        let selected = term.selection.as_ref().filter(|_| !pressed).and_then(|s| s.to_range(&*term));
         drop(term);
+        if let Some(range) = selected {
+            let place = |p: Point| (p.line.0, p.column.0);
+            pane.fx.select(place(range.start), place(range.end), &self.config.animations);
+        }
         win.selecting = pressed;
         win.window.request_redraw();
     }
@@ -1119,6 +1215,22 @@ impl App {
     }
 }
 
+fn pressed(key: &Key, mods: ModifiersState) -> Pressed {
+    let plain = !mods.control_key() && !mods.alt_key() && !mods.super_key();
+    match key {
+        Key::Named(NamedKey::Enter) if plain => Pressed::Enter,
+        Key::Named(NamedKey::Backspace | NamedKey::Delete) => Pressed::Delete,
+        Key::Named(NamedKey::Tab) => Pressed::Tab,
+        Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if plain => Pressed::Vertical,
+        Key::Named(NamedKey::Space) if plain => Pressed::Text(' '),
+        // Ctrl+Alt is AltGr.
+        Key::Character(c) if plain || (mods.control_key() && mods.alt_key()) => {
+            c.chars().next().map_or(Pressed::Other, Pressed::Text)
+        }
+        _ => Pressed::Other,
+    }
+}
+
 fn short_title(title: String) -> String {
     let name = title.rsplit(['\\', '/']).next().and_then(|name| name.strip_suffix(".exe"));
     name.map(str::to_owned).unwrap_or(title)
@@ -1151,7 +1263,8 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         if matches!(cause, StartCause::ResumeTimeReached { .. }) {
-            self.windows.values().filter(|w| w.focused).for_each(|w| w.window.request_redraw());
+            let due = |w: &&Win| w.focused || w.next_frame.is_some_and(|at| at <= Instant::now());
+            self.windows.values().filter(due).for_each(|w| w.window.request_redraw());
         }
     }
 
@@ -1160,6 +1273,7 @@ impl ApplicationHandler<UserEvent> for App {
             let blinks = w.typed.elapsed().as_millis() / BLINK.as_millis();
             w.typed + BLINK * (blinks as u32 + 1)
         });
+        let next = next.chain(self.windows.values().filter(|w| !w.hidden).filter_map(|w| w.next_frame));
         event_loop.set_control_flow(next.min().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
@@ -1174,20 +1288,22 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 self.gpu = Some(gpu);
+                self.load_wallpaper();
             }
             UserEvent::GpuReady(Err(e)) => {
                 eprintln!("ffs: {e}");
                 platform::notify("ffs cannot draw", &e);
             }
-            UserEvent::GpuLost => {
-                for win in self.windows.values_mut() {
-                    win.surface = None;
-                    win.vertices = None;
+            UserEvent::GpuLost => self.lose_gpu(event_loop),
+            UserEvent::ConfigChanged => self.reload_config(event_loop),
+            UserEvent::Wallpaper(wallpaper, picture) if wallpaper == self.config.wallpaper => {
+                let picture = picture.inspect_err(|e| self.notice = Some(e.clone())).ok();
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.set_wallpaper(picture);
                 }
-                self.gpu = None;
-                self.start_gpu(event_loop);
+                self.redraw_all();
             }
-            UserEvent::ConfigChanged => self.reload_config(),
+            UserEvent::Wallpaper(..) => {}
             UserEvent::Request(Request::Open(dir)) => self.open_window(event_loop, &dir, platform::current_env()),
             UserEvent::Request(Request::Quit) => {
                 self.windows.clear();
@@ -1217,7 +1333,12 @@ impl ApplicationHandler<UserEvent> for App {
                 win.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
-                let Some(gpu) = &mut self.gpu else { return platform::fill(&win.window, self.config.theme().bg) };
+                let Some(gpu) = &mut self.gpu else {
+                    if !win.see_through {
+                        platform::fill(&win.window, self.config.theme().bg);
+                    }
+                    return;
+                };
                 win.render(gpu, &mut self.fonts, &self.config, self.notice.as_deref());
                 if let Some(at) = win.key_at.take() {
                     trace(&format!("key to frame {:.2} ms, at", at.elapsed().as_secs_f64() * 1e3));

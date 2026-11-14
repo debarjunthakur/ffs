@@ -4,7 +4,8 @@ use bytemuck::{Pod, Zeroable};
 use swash::scale::image::{Content, Image};
 
 use crate::font::{Cell, Fonts, UiFont, Variant};
-use crate::theme::Rgb;
+use crate::fx::{self, Motion, Shown};
+use crate::theme::{Rgb, mix};
 
 const ATLAS: u32 = 2048;
 
@@ -53,7 +54,11 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pub format: wgpu::TextureFormat,
     pub pipeline: wgpu::RenderPipeline,
+    pub base_pipeline: wgpu::RenderPipeline,
     pub atlas_group: wgpu::BindGroup,
+    pub wallpaper: Option<(wgpu::BindGroup, (f32, f32))>,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     atlas: wgpu::Texture,
     glyphs: HashMap<GlyphKey, Option<Glyph>>,
     next: (u32, u32),
@@ -88,9 +93,36 @@ impl Gpu {
         // Supported by every DX12, Metal and desktop Vulkan surface.
         let format = wgpu::TextureFormat::Bgra8Unorm;
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let create = |entry, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("quads"),
-            layout: None,
+            layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vertex"),
@@ -106,17 +138,20 @@ impl Gpu {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fragment"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             multiview_mask: None,
             cache: None,
-        });
+        })
+        };
+        let pipeline = create("fragment", Some(wgpu::BlendState::ALPHA_BLENDING));
+        let base_pipeline = create("base", None);
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("glyphs"),
             size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
@@ -127,24 +162,12 @@ impl Gpu {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let atlas_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&atlas.create_view(&Default::default())),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&device.create_sampler(&wgpu::SamplerDescriptor {
-                        mag_filter: wgpu::FilterMode::Linear,
-                        min_filter: wgpu::FilterMode::Linear,
-                        ..Default::default()
-                    })),
-                },
-            ],
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
+        let atlas_group = bind(&device, &layout, &sampler, &atlas);
         crate::trace("pipeline");
         Ok(Self {
             instance,
@@ -153,6 +176,10 @@ impl Gpu {
             queue,
             format,
             pipeline,
+            base_pipeline,
+            wallpaper: None,
+            layout,
+            sampler,
             atlas_group,
             atlas,
             glyphs: HashMap::new(),
@@ -160,6 +187,27 @@ impl Gpu {
             row: 0,
             full: false,
         })
+    }
+
+    pub fn set_wallpaper(&mut self, picture: Option<image::RgbaImage>) {
+        self.wallpaper = picture.map(|picture| {
+            let (width, height) = picture.dimensions();
+            let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("wallpaper"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let layout =
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: None };
+            self.queue.write_texture(texture.as_image_copy(), &picture, layout, size);
+            (bind(&self.device, &self.layout, &self.sampler, &texture), (width as f32, height as f32))
+        });
     }
 
     pub fn clear_glyphs(&mut self) {
@@ -234,19 +282,48 @@ impl Gpu {
     }
 }
 
+fn bind(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    texture: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
+            },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+        ],
+    })
+}
+
 pub struct Frame<'a> {
     pub gpu: &'a mut Gpu,
     pub fonts: &'a mut Fonts,
     pub cell: Cell,
     pub px: f32,
     pub size: (f32, f32),
+    pub opacity: f32,
+    base: Vec<Quad>,
+    picture: Option<Quad>,
     under: Vec<Quad>,
     over: Vec<Quad>,
 }
 
+pub struct Layers {
+    pub quads: Vec<Quad>,
+    pub base: usize,
+    pub picture: bool,
+}
+
 impl<'a> Frame<'a> {
     pub fn new(gpu: &'a mut Gpu, fonts: &'a mut Fonts, cell: Cell, px: f32, size: (f32, f32)) -> Self {
-        Self { gpu, fonts, cell, px, size, under: Vec::new(), over: Vec::new() }
+        let (base, under, over) = Default::default();
+        Self { gpu, fonts, cell, px, size, opacity: 1.0, base, picture: None, under, over }
     }
 
     fn quad(&self, [x, y, w, h]: Rect, uv: [f32; 4], color: Rgb, kind: u32) -> Quad {
@@ -259,6 +336,21 @@ impl<'a> Frame<'a> {
             kind,
             shape: [w, h, 0.0, 0.0],
         }
+    }
+
+    pub fn base(&mut self, rect: Rect, color: Rgb) {
+        let mut quad = self.quad(rect, [0.0; 4], color, 0);
+        quad.color[3] = (self.opacity * 255.0).round() as u8;
+        self.base.push(quad);
+    }
+
+    pub fn picture(&mut self, rect: Rect, strength: f32) {
+        let Some((_, (w, h))) = self.gpu.wallpaper else { return };
+        let scale = (rect[2] / w).max(rect[3] / h);
+        let (u, v) = (rect[2] / scale / w / 2.0, rect[3] / scale / h / 2.0);
+        let mut quad = self.quad(rect, [0.5 - u, 0.5 - v, 0.5 + u, 0.5 + v], [0; 3], 2);
+        quad.color[3] = (strength * 255.0).round() as u8;
+        self.picture = Some(quad);
     }
 
     pub fn background(&mut self, rect: Rect, color: Rgb) {
@@ -278,6 +370,19 @@ impl<'a> Frame<'a> {
 
     pub fn fill(&mut self, rect: Rect, radius: f32, color: Rgb) {
         self.fade(rect, radius, 0.0, color, 255);
+    }
+
+    pub fn glow(&mut self, x: f32, y: f32, radius: f32, color: Rgb, alpha: f32) {
+        let mut quad = self.quad([x - 2.0 * radius, y - 2.0 * radius, 4.0 * radius, 4.0 * radius], [0.0; 4], color, 0);
+        quad.shape = [0.0, 0.0, 0.0, 2.0 * radius];
+        quad.color[3] = (alpha * 2.0 * 255.0).clamp(0.0, 255.0) as u8;
+        self.under.push(quad);
+    }
+
+    pub fn shine(&mut self, rect: Rect, color: Rgb, alpha: f32) {
+        let mut quad = self.quad(rect, [0.0; 4], color, 0);
+        quad.color[3] = (alpha * 255.0) as u8;
+        self.under.push(quad);
     }
 
     pub fn fade(&mut self, [x, y, w, h]: Rect, radius: f32, soft: f32, color: Rgb, alpha: u8) {
@@ -338,6 +443,58 @@ impl<'a> Frame<'a> {
         }
     }
 
+    pub fn moved(&mut self, shown: Shown, (x, y): (f32, f32), motion: &Motion, accent: Rgb, scale: f32) {
+        let Shown { color, variant, span, .. } = shown;
+        let c = motion.instead.filter(|_| span == 1).unwrap_or(shown.c);
+        let Some(g) = self.gpu.glyph(self.fonts, c, variant, self.px, self.cell, span) else { return };
+        let color = mix(color, accent, motion.flash);
+        let (left, top) = (x + g.left, y + self.cell.baseline + g.top);
+        if let Some(dust) = motion.dust {
+            return self.dust(&g, (left, top), color, dust, scale);
+        }
+        let (w, h) = (g.w * motion.scale, g.h * motion.scale);
+        let center = (x + self.cell.w * span as f32 / 2.0, y + self.cell.h / 2.0);
+        let left = center.0 + (left - center.0) * motion.scale + motion.dx * self.cell.w;
+        let top = center.1 + (top - center.1) * motion.scale + motion.dy * self.cell.h;
+        let (blur, split) = (motion.blur * scale, motion.split * scale);
+        // Keep in sync with glyph_spread in shader.wgsl.
+        let spread = if blur + split > 0.0 { blur * 1.4 + split + 1.0 } else { 0.0 };
+        let rect = [left - spread, top - spread, w + 2.0 * spread, h + 2.0 * spread];
+        let mut quad = self.quad(rect, g.uv, color, g.kind);
+        quad.shape = [w, h, blur, split];
+        quad.color[3] = (motion.alpha.clamp(0.0, 1.0) * 255.0) as u8;
+        self.over.push(quad);
+    }
+
+    fn dust(&mut self, g: &Glyph, (left, top): (f32, f32), color: Rgb, t: f32, scale: f32) {
+        let size = (2.0 * scale).floor().max(2.0);
+        let (columns, rows) = ((g.w / size).ceil() as u32, (g.h / size).ceil() as u32);
+        let (du, dv) = ((g.uv[2] - g.uv[0]) / g.w, (g.uv[3] - g.uv[1]) / g.h);
+        for i in 0..columns * rows {
+            let (tx, ty) = ((i % columns) as f32 * size, (i / columns) as f32 * size);
+            let (w, h) = (size.min(g.w - tx), size.min(g.h - ty));
+            let seed = (left + tx) * 0.37 + (top + ty) * 1.13;
+            let (a, b, c) = (fx::hash(seed, 1.0), fx::hash(seed, 2.0), fx::hash(seed, 3.0));
+            let local = ((t - c * 0.1) / 0.45).clamp(0.0, 1.0);
+            let (u, v) = (g.uv[0] + tx * du, g.uv[1] + ty * dv);
+            if local == 0.0 {
+                let quad = self.quad([left + tx, top + ty, w, h], [u, v, u + w * du, v + h * dv], color, g.kind);
+                self.over.push(quad);
+                continue;
+            }
+            let fly = fx::ease_out(local);
+            let x = left + tx + w / 2.0 + (-7.0 + 22.0 * a) * size * fly;
+            let y = top + ty + h / 2.0 + (-18.0 + 24.0 * b) * size * fly;
+            let radius = size * (0.8 + 0.5 * b) * (1.0 - 0.3 * fly);
+            let reach = size * 2.5;
+            let (u, v) = (u + w * du / 2.0, v + h * dv / 2.0);
+            let mut quad = self.quad([x - reach, y - reach, 2.0 * reach, 2.0 * reach], [u, v, u, v], color, 3);
+            quad.shape[2] = radius;
+            quad.color[3] = ((1.0 - local * local) * 0.8 * 255.0) as u8;
+            self.over.push(quad);
+        }
+    }
+
     pub fn mark(&mut self, c: char, x: f32, y: f32, color: Rgb, variant: Variant, span: u32) {
         if let Some(g) = self.gpu.glyph(self.fonts, c, variant, self.px, self.cell, 1) {
             // Combining marks often have a negative offset.
@@ -347,9 +504,12 @@ impl<'a> Frame<'a> {
         }
     }
 
-    pub fn finish(mut self) -> Vec<Quad> {
-        self.under.append(&mut self.over);
-        self.under
+    pub fn finish(mut self) -> Layers {
+        let (base, picture) = (self.base.len(), self.picture.is_some());
+        self.base.extend(self.picture);
+        self.base.append(&mut self.under);
+        self.base.append(&mut self.over);
+        Layers { quads: self.base, base, picture }
     }
 }
 

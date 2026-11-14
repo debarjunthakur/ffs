@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use crate::fx::{self, Animations};
 use crate::theme::Theme;
+use crate::wallpaper::Wallpaper;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -14,6 +16,10 @@ pub struct Config {
     pub notifications: bool,
     pub shell_integration: bool,
     pub cursor_blink: bool,
+    pub opacity: u8,
+    pub blur: bool,
+    pub animations: Animations,
+    pub wallpaper: Wallpaper,
     pub font: Font,
     pub shell: Option<Shell>,
 }
@@ -44,6 +50,10 @@ impl Default for Config {
             notifications: true,
             shell_integration: true,
             cursor_blink: true,
+            opacity: 100,
+            blur: false,
+            animations: Animations::default(),
+            wallpaper: Wallpaper::default(),
             font: Font::default(),
             shell: None,
         }
@@ -86,12 +96,31 @@ impl Config {
             ("font.line_height", config.font.line_height, 0.8, 3.0),
             ("padding", config.padding, 0.0, 200.0),
             ("scrollback", config.scrollback as f32, 0.0, 1_000_000.0),
+            ("opacity", config.opacity as f32, 10.0, 100.0),
+            ("wallpaper.transparency", config.wallpaper.transparency as f32, 0.0, 100.0),
+            ("animations.speed", config.animations.speed, 0.25, 4.0),
         ] {
             if !(min..=max).contains(&value) {
                 return Err(format!("ffs.toml: {name} must be from {min} to {max}"));
             }
         }
+        let moves = &config.animations;
+        for (name, style, allowed) in [
+            ("typing", moves.typing, fx::TYPING),
+            ("backspace", moves.backspace, fx::BACKSPACE),
+            ("completion", moves.completion, fx::COMPLETION),
+            ("history", moves.history, fx::HISTORY),
+        ] {
+            if !allowed.contains(&style) {
+                let names: Vec<_> = allowed.iter().map(|s| format!("{s:?}").to_lowercase()).collect();
+                return Err(format!("ffs.toml: animations.{name} must be one of {}", names.join(", ")));
+            }
+        }
         Ok(config)
+    }
+
+    pub fn see_through(&self) -> bool {
+        self.opacity < 100
     }
 
     pub fn theme(&self) -> &'static Theme {
@@ -120,6 +149,10 @@ mod tests {
             ("[font]\nsize = 0", "font.size"),
             ("[font]\nsize = nan", "font.size"),
             ("theme = ", "line 1"),
+            ("opacity = 5", "opacity"),
+            ("[animations]\ntyping = \"wipe\"", "animations.typing must be one of glitch, blink"),
+            ("[animations]\ntyping = \"nope\"", "line 2"),
+            ("[wallpaper]\nstyle = \"ascii-art\"", "line 2"),
         ] {
             let e = Config::parse(text).unwrap_err();
             assert!(e.contains(want), "{text:?} gave {e:?}");

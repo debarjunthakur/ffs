@@ -146,7 +146,7 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
     let (width, height) = (frame.size.0, u(HEADER));
     let mid = ((height - 1.0) / 2.0).round();
     let mouse = if view.palette.is_some() { (-1.0, -1.0) } else { view.mouse };
-    frame.fill([0.0, 0.0, width, height], 0.0, ui.bar);
+    frame.base([0.0, 0.0, width, height], ui.bar);
     frame.fill([0.0, height - 1.0, width, 1.0], 0.0, ui.line);
     hits.push(([0.0, 0.0, width, height], Action::MoveWindow));
 
@@ -255,7 +255,7 @@ fn status_line(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui) {
         frame.label(notice, (u(24.0), mid), Medium, 12.0 * s, ui.danger, w - u(48.0));
         return;
     }
-    frame.fill([0.0, top, w, h], 0.0, ui.bar);
+    frame.base([0.0, top, w, h], ui.bar);
     frame.fill([0.0, top, w, 1.0], 0.0, ui.line);
     let end = frame.label(&view.status.0, (u(24.0), mid), Medium, 12.0 * s, theme.fg, w / 2.0);
     frame.label("UTF-8", (end + u(16.0), mid), Medium, 12.0 * s, ui.muted, f32::MAX);
