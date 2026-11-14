@@ -51,6 +51,36 @@ starship and the like.
 When ffs is in the background, it notifies you when a command that ran for 10 seconds ends, and when a program asks
 for attention.
 
+### Animations
+
+Text is always on screen at once, effects only change how it is drawn. They work in every shell and in full-screen
+programs like vim.
+
+```toml
+[animations]
+enabled = true          # follows the system setting by default
+speed = 1.0             # 0.25 to 4
+typing = "glitch"       # blink, particles, blur, spring, tracking, none
+backspace = "dissolve"  # blink, erase, particles, accelerate, blur, none
+completion = "scramble" # typeout, particles, snap, blur, none
+history = "wipe"        # blur, typeout, scramble, particles, none
+submit = true           # fade the command on Enter
+reveal = true           # fade in output
+power = true            # sparks and cursor trail
+```
+
+### Wallpaper and opacity
+
+```toml
+opacity = 85            # 10 to 100
+blur = true
+
+[wallpaper]
+image = "~/Pictures/hills.jpg"   # or "desktop" (Windows)
+style = "image"                  # or "ascii", "ascii-theme"
+transparency = 70
+```
+
 ## Settings
 
 `ffs.toml` is in `%APPDATA%\ffs` on Windows, `~/.config/ffs` on Linux and `~/Library/Application Support/ffs` on macOS.

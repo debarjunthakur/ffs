@@ -7,6 +7,7 @@ mod command;
 mod config;
 mod draw;
 mod font;
+mod fx;
 mod gpu;
 mod keys;
 mod marks;
@@ -17,6 +18,7 @@ mod session;
 mod shell;
 mod theme;
 mod ui;
+mod wallpaper;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,6 +33,7 @@ pub enum UserEvent {
     GpuReady(Result<Box<gpu::Gpu>, String>),
     GpuLost,
     ConfigChanged,
+    Wallpaper(wallpaper::Wallpaper, Result<image::RgbaImage, String>),
     Request(resident::Request),
 }
 

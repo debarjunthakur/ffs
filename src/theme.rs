@@ -39,6 +39,10 @@ fn contrast(a: Rgb, b: Rgb) -> f32 {
 }
 
 impl Theme {
+    pub fn is_light(&self) -> bool {
+        contrast(self.bg, [0; 3]) > contrast(self.bg, [255; 3])
+    }
+
     pub fn text_on(&self, bg: Rgb) -> Rgb {
         let usual = contrast(self.fg, bg);
         if usual < 4.5 && contrast(self.bg, bg) > usual { self.bg } else { self.fg }
