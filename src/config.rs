@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+use crate::command::Keys;
 use crate::fx::{self, Animations};
 use crate::theme::Theme;
 use crate::wallpaper::Wallpaper;
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub theme: String,
@@ -21,10 +22,11 @@ pub struct Config {
     pub animations: Animations,
     pub wallpaper: Wallpaper,
     pub font: Font,
+    pub keys: Keys,
     pub shell: Option<Shell>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Font {
     pub family: String,
@@ -32,7 +34,7 @@ pub struct Font {
     pub line_height: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shell {
     pub program: String,
@@ -55,6 +57,7 @@ impl Default for Config {
             animations: Animations::default(),
             wallpaper: Wallpaper::default(),
             font: Font::default(),
+            keys: Keys::new(),
             shell: None,
         }
     }
@@ -83,7 +86,7 @@ impl Config {
         }
     }
 
-    fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|e| {
             let line = e.span().map_or(1, |s| text[..s.start].matches('\n').count() + 1);
             format!("ffs.toml line {line}: {}", e.message())
@@ -116,11 +119,8 @@ impl Config {
                 return Err(format!("ffs.toml: animations.{name} must be one of {}", names.join(", ")));
             }
         }
+        crate::settings::check_keys(&config.keys)?;
         Ok(config)
-    }
-
-    pub fn see_through(&self) -> bool {
-        self.opacity < 100
     }
 
     pub fn theme(&self) -> &'static Theme {
