@@ -26,6 +26,19 @@ function global:prompt {
     "$text$([char]27)]133;B$([char]7)"
 }
 
+# PowerShell does not wait for GUI programs unless their output is piped.
+if ($env:FFS_EXE) {
+    function global:ffs { & $env:FFS_EXE @args 2>&1 | Out-Host }
+}
+
+# aniterm draws its own effects, ffs already does that.
+if (Test-Path Function:\Invoke-AnitermRun) {
+    function global:Invoke-AnitermRun([string]$Kind, [scriptblock]$Action) { & $Action }
+    function global:Invoke-AnitermCursor([string]$Function, $Key, $Arg) { [Microsoft.PowerShell.PSConsoleReadLine]::$Function($Key, $Arg) }
+    function global:Test-AnitermParticles { $false }
+    function global:Show-AnitermHint { }
+}
+
 if ($global:FfsShell.ReadLine) {
     function global:PSConsoleHostReadLine {
         $line = & $global:FfsShell.ReadLine
