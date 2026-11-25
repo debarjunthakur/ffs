@@ -7,12 +7,10 @@ use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 
 use crate::blocks::{self, Blocks, Row};
-use crate::font::{UiFont, Variant};
+use crate::font::{PLAIN, UiFont, Variant};
 use crate::fx::{Effects, Light, Screen, Shown};
 use crate::gpu::{Frame, Rect, wide};
 use crate::theme::{Rgb, Theme, Ui};
-
-const PLAIN: Variant = Variant { bold: false, italic: false };
 
 pub fn table_color(i: usize, changed: &Colors, theme: &Theme) -> Rgb {
     const BG: usize = NamedColor::Background as usize;
