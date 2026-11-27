@@ -15,6 +15,7 @@ mod platform;
 mod pty;
 mod resident;
 mod session;
+mod settings;
 mod shell;
 mod theme;
 mod ui;
@@ -34,6 +35,7 @@ pub enum UserEvent {
     GpuLost,
     ConfigChanged,
     Wallpaper(wallpaper::Wallpaper, Result<image::RgbaImage, String>),
+    Picture(PathBuf),
     Request(resident::Request),
 }
 
@@ -51,6 +53,13 @@ const HELP: &str = "ffs, a fast, animated terminal
   ffs            open a window
   ffs <folder>   open a window in that folder
   ffs quit       close every window and stop ffs
+
+  ffs settings               every setting and its value
+  ffs theme dracula          change one, in all open windows too
+  ffs theme                  what there is to choose from
+  ffs wallpaper desktop ascii 60
+  ffs typing blur
+
   ffs --version
   ffs --help";
 
@@ -62,7 +71,11 @@ fn main() -> ExitCode {
         std::env::remove_var("WT_PROFILE_ID");
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let dir = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Some(done) = settings::command_line(&args) {
+        return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
+    }
+    let dir = match args[..] {
         [] => session::start_dir(),
         ["--help" | "-h"] => return say(HELP, true),
         ["--version" | "-V"] => return say(concat!("ffs ", env!("CARGO_PKG_VERSION")), true),
