@@ -63,6 +63,13 @@ pub struct Variant {
     pub italic: bool,
 }
 
+pub const PLAIN: Variant = Variant { bold: false, italic: false };
+
+pub fn families() -> Vec<String> {
+    let names = SYSTEM.faces().filter(|f| f.monospaced).filter_map(|f| f.families.first().map(|f| f.0.clone()));
+    names.collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cell {
     pub w: f32,
@@ -221,8 +228,6 @@ fn find_installed(c: char, span: u32) -> Option<Face> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const PLAIN: Variant = Variant { bold: false, italic: false };
 
     #[test]
     fn bundled_fonts_cover_text_and_prompt_icons() {

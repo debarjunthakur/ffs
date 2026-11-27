@@ -104,6 +104,15 @@ impl Session {
             env.insert("TERM".into(), "xterm-256color".into());
         }
         env.extend(launch.env);
+        if let Ok(exe) = std::env::current_exe() {
+            let name = env.keys().find(|k| k.eq_ignore_ascii_case("PATH")).cloned().unwrap_or("PATH".into());
+            let path = env.get(&name).cloned().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+            let folders = std::env::split_paths(&path).chain(exe.parent().map(Path::to_owned));
+            if let Ok(path) = std::env::join_paths(folders) {
+                env.insert(name, path.to_string_lossy().into_owned());
+            }
+            env.insert("FFS_EXE".into(), exe.to_string_lossy().into_owned());
+        }
         let options = tty::Options {
             shell: Some(tty::Shell::new(launch.program, launch.args)),
             working_directory: dir.is_dir().then(|| dir.to_owned()),

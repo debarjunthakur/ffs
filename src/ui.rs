@@ -8,6 +8,7 @@ pub const PANE_HEAD: f32 = 39.0;
 
 pub mod icon {
     pub const TERMINAL: char = '\u{eb8e}';
+    pub const SETTINGS: char = '\u{e8b8}';
     pub const ADD: char = '\u{e145}';
     pub const SEARCH: char = '\u{ef7a}';
     pub const SPLIT: char = '\u{f674}';
@@ -37,6 +38,7 @@ pub mod icon {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
     Tab(usize),
+    CloseTab(usize),
     NewTab,
     Palette,
     Split,
@@ -49,6 +51,12 @@ pub enum Action {
     Entry(usize),
     Dismiss,
     Nothing,
+    Settings,
+    Panel,
+    ClosePanel,
+    Page(usize),
+    Row(usize, usize),
+    Slide(usize),
 }
 
 pub struct Tab {
@@ -103,7 +111,7 @@ pub fn draw(frame: &mut Frame, view: &View, theme: &Theme) -> Vec<(Rect, Action)
         }
     }
     title_bar(frame, view, theme, &ui, &mut hits);
-    status_line(frame, view, theme, &ui);
+    status_line(frame, view, theme, &ui, &mut hits);
     if let Some(palette) = &view.palette {
         draw_palette(frame, view, palette, theme, &ui, &mut hits);
     }
@@ -160,12 +168,13 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
         x -= u(28.0);
         let rect = [x, mid - u(14.0), u(28.0), u(28.0)];
         let hover = contains(rect, mouse);
-        let (bg, fg) = match (hover, action) {
-            (true, Action::CloseWindow) => (ui.danger_bg, ui.danger),
-            (true, _) => (ui.hover, theme.fg),
-            _ => (ui.bar, ui.muted),
+        let fg = if hover {
+            let (bg, fg) = if action == Action::CloseWindow { (ui.danger_bg, ui.danger) } else { (ui.hover, theme.fg) };
+            frame.fill(rect, 8.0 * s, bg);
+            fg
+        } else {
+            ui.muted
         };
-        frame.fill(rect, 8.0 * s, bg);
         frame.icon(icon, x + u(14.0), mid, px * s, fg);
         hits.push((rect, action));
         x -= u(4.0);
@@ -175,12 +184,11 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
 
     x -= u(12.0) + u(32.0);
     let rect = [x, mid - u(16.0), u(32.0), u(32.0)];
-    let bg = match () {
-        _ if contains(rect, mouse) => ui.hover,
-        _ if view.split => ui.pressed,
-        _ => ui.bar,
-    };
-    frame.fill(rect, 8.0 * s, bg);
+    if contains(rect, mouse) {
+        frame.fill(rect, 8.0 * s, ui.hover);
+    } else if view.split {
+        frame.fill(rect, 8.0 * s, ui.pressed);
+    }
     frame.icon(icon::SPLIT, x + u(16.0), mid, 18.0 * s, if view.split { theme.fg } else { ui.muted });
     hits.push((rect, Action::Split));
 
@@ -209,7 +217,7 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
     x = frame.label("ffs", (x + u(32.0), mid), SemiBold, 15.0 * s, theme.fg, f32::MAX) + u(20.0);
 
     let dots = |tab: &Tab| if tab.dot.is_some() { u(16.0) } else { 0.0 };
-    let fixed: f32 = view.tabs.iter().map(|t| u(47.0) + dots(t) + u(4.0)).sum::<f32>() + u(4.0);
+    let fixed: f32 = view.tabs.iter().map(|t| u(63.0) + dots(t) + u(4.0)).sum::<f32>() + u(4.0);
     let room = ((end - u(48.0) - x - fixed) / view.tabs.len().max(1) as f32).clamp(0.0, 200.0 * s);
     let widths: Vec<f32> =
         view.tabs.iter().map(|t| frame.label_width(&t.label, Medium, 12.0 * s).ceil().min(room)).collect();
@@ -217,7 +225,7 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
     frame.fill([x, mid - u(16.0), group, u(32.0)], 8.0 * s, ui.raised);
     let mut at = x + u(4.0);
     for (i, (tab, text_w)) in view.tabs.iter().zip(widths).enumerate() {
-        let rect = [at, mid - u(12.0), u(47.0) + text_w + dots(tab), u(24.0)];
+        let rect = [at, mid - u(12.0), u(63.0) + text_w + dots(tab), u(24.0)];
         let (active, hover) = (i == view.active, contains(rect, mouse));
         if active {
             frame.fade([rect[0], rect[1] + 1.0, rect[2], rect[3]], 6.0 * s, 2.0 * s, [0, 0, 0], 28);
@@ -232,6 +240,13 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
             frame.fill([at + u(43.0) + text_w, mid - 4.0 * s, 8.0 * s, 8.0 * s], 4.0 * s, dot);
         }
         hits.push((rect, Action::Tab(i)));
+        let close = [rect[0] + rect[2] - u(22.0), mid - u(9.0), u(18.0), u(18.0)];
+        let over = contains(close, mouse);
+        if over {
+            frame.fill(close, 5.0 * s, ui.danger_bg);
+        }
+        frame.icon(icon::CLOSE, close[0] + u(9.0), mid, 13.0 * s, if over { ui.danger } else { ui.muted });
+        hits.push((close, Action::CloseTab(i)));
         at += rect[2] + u(4.0);
     }
 
@@ -244,7 +259,7 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
     hits.push((rect, Action::NewTab));
 }
 
-fn status_line(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui) {
+fn status_line(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut Vec<(Rect, Action)>) {
     let s = view.scale;
     let u = |v: f32| (v * s).round();
     let (w, h) = (frame.size.0, u(STATUS));
@@ -259,9 +274,16 @@ fn status_line(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui) {
     frame.fill([0.0, top, w, 1.0], 0.0, ui.line);
     let end = frame.label(&view.status.0, (u(24.0), mid), Medium, 12.0 * s, theme.fg, w / 2.0);
     frame.label("UTF-8", (end + u(16.0), mid), Medium, 12.0 * s, ui.muted, f32::MAX);
+    let gear = [w - u(24.0) - u(20.0), mid - u(11.0), u(22.0), u(22.0)];
+    let hover = view.palette.is_none() && contains(gear, view.mouse);
+    if hover {
+        frame.fill(gear, 6.0 * s, ui.hover);
+    }
+    frame.icon(icon::SETTINGS, gear[0] + u(11.0), mid, 14.0 * s, if hover { theme.fg } else { ui.muted });
+    hits.push((gear, Action::Settings));
     let text_w = frame.label_width(&view.status.1, Medium, 12.0 * s);
     if w > 480.0 * s {
-        frame.label(&view.status.1, (w - u(24.0) - text_w, mid), Medium, 12.0 * s, ui.muted, f32::MAX);
+        frame.label(&view.status.1, (gear[0] - u(10.0) - text_w, mid), Medium, 12.0 * s, ui.muted, f32::MAX);
     }
 }
 

@@ -19,10 +19,14 @@ Windows needs the MSVC toolchain with the C++ Build Tools. Build from PowerShell
 | `ffs` | open a window |
 | `ffs <folder>` | open a window in that folder |
 | `ffs quit` | close everything |
+| `ffs settings` | list all settings |
+| `ffs theme nord` | change a setting, open windows follow |
+| `ffs theme` | show the choices |
 
 | keys (Cmd instead of Ctrl+Shift on macOS) | |
 |---|---|
 | Ctrl+Shift+K | command palette |
+| Ctrl+, | settings |
 | Ctrl+Shift+T, Ctrl+Shift+N | new tab, new window |
 | Ctrl+Tab, Ctrl+Shift+Tab | next tab, previous tab |
 | Ctrl+Shift+W | close |
@@ -83,6 +87,9 @@ transparency = 70
 
 ## Settings
 
+Ctrl+, opens the panel. The same settings work from any shell: `ffs typing blur`, `ffs opacity 85`,
+`ffs font "Fira Code" 14`, `ffs wallpaper desktop ascii 60`.
+
 `ffs.toml` is in `%APPDATA%\ffs` on Windows, `~/.config/ffs` on Linux and `~/Library/Application Support/ffs` on macOS.
 Changes apply when you save it. The defaults:
 
@@ -98,6 +105,9 @@ shell_integration = true
 family = ""             # any installed monospace font
 size = 13
 line_height = 1.7
+
+[keys]
+new-tab = "Ctrl+Alt+T"
 
 [shell]                 # default: PowerShell, or your login shell
 program = "C:/Program Files/Git/bin/bash.exe"

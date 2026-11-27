@@ -25,6 +25,7 @@ use crate::fx::{Effects, Pressed};
 use crate::gpu::{Frame, Gpu, Layers, Rect};
 use crate::resident::Request;
 use crate::session::{GridSize, Session, ShellEvent};
+use crate::settings::{self, Kind, Panel, Row as SettingRow};
 use crate::ui::{self, Action};
 use crate::{UserEvent, blocks, draw, keys, platform, trace};
 
@@ -86,6 +87,7 @@ struct Win {
     mods: ModifiersState,
     preedit: String,
     palette: Option<Palette>,
+    panel: Option<Panel>,
     mouse: PhysicalPosition<f64>,
     mouse_inside: bool,
     hits: Vec<(Rect, Action)>,
@@ -98,7 +100,6 @@ struct Win {
     key_at: Option<Instant>,
     typed: Instant,
     next_frame: Option<Instant>,
-    see_through: bool,
     opened: Instant,
     drawn: bool,
 }
@@ -245,7 +246,7 @@ impl Win {
         let surface = gpu.instance.create_surface(self.window.clone()).map_err(|e| e.to_string())?;
         let caps = surface.get_capabilities(&gpu.adapter);
         let see_through = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied];
-        let alpha_mode = see_through.into_iter().find(|mode| self.see_through && caps.alpha_modes.contains(mode));
+        let alpha_mode = see_through.into_iter().find(|mode| caps.alpha_modes.contains(mode));
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
         } else {
@@ -348,6 +349,7 @@ impl Win {
         gpu.queue.present(frame);
 
         let animating = self.tab().is_some_and(|t| t.panes[t.visible()].iter().any(|p| p.fx.active()));
+        let animating = animating || (self.focused && self.panel.as_ref().is_some_and(|p| p.animating(config)));
         self.next_frame = animating.then(|| Instant::now() + FRAME);
 
         trace("frame");
@@ -366,7 +368,7 @@ impl Win {
         let scale = self.scale();
         let cursor_on =
             !self.blinking(config) || (self.typed.elapsed().as_millis() / BLINK.as_millis()).is_multiple_of(2);
-        let in_use = self.focused && self.palette.is_none();
+        let in_use = self.focused && self.palette.is_none() && !self.panel.as_ref().is_some_and(|p| p.focused);
         let mut view = ui::View {
             scale,
             mouse: if self.mouse_inside { self.mouse() } else { (-1.0, -1.0) },
@@ -376,23 +378,25 @@ impl Win {
             active: self.active,
             panes: Vec::new(),
             padding: self.padding(config),
-            palette_keys: command::keys("K"),
+            palette_keys: command::chord_of("palette", &config.keys),
             status: Default::default(),
             palette: self.palette.as_ref().map(|p| ui::Palette {
                 query: p.query.clone(),
                 selected: p.selected,
-                entries: self.entries(&p.query).into_iter().map(|(icon, name, keys, _)| (icon, name, keys)).collect(),
+                entries: self
+                    .entries(&p.query, &config.keys)
+                    .into_iter()
+                    .map(|(icon, name, keys, _)| (icon, name, keys))
+                    .collect(),
             }),
             notice: notice.map(str::to_owned),
         };
 
         let mut frame = Frame::new(gpu, fonts, self.cell, self.px, size);
-        if self.see_through {
-            frame.opacity = config.opacity as f32 / 100.0;
-        }
+        frame.opacity = config.opacity as f32 / 100.0;
         let (top, bottom) = ((ui::HEADER * scale).round(), (ui::STATUS * scale).round());
         frame.picture([0.0, top, size.0, size.1 - top - bottom], 1.0 - config.wallpaper.transparency as f32 / 100.0);
-        let animate = config.animations.enabled.unwrap_or_else(|| !platform::reduced_motion());
+        let animate = config.animations.on();
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             let active = i == self.active;
             let dot = if tab.panes.iter().any(|p| p.alert) {
@@ -468,14 +472,17 @@ impl Win {
                 }
             }
         }
+        if let Some(panel) = self.panel.as_mut().filter(|_| self.palette.is_none()) {
+            panel.draw(&mut frame, config, scale, view.mouse, &mut hits);
+        }
         self.hits = hits;
         frame.finish()
     }
 
-    fn entries(&self, query: &str) -> Vec<(char, String, String, Command)> {
+    fn entries(&self, query: &str, keys: &command::Keys) -> Vec<(char, String, String, Command)> {
         let tabs: Vec<String> =
             self.tabs.iter().filter_map(|t| t.panes.get(t.focus)).map(|p| p.session.label()).collect();
-        command::search(query, if tabs.len() > 1 { &tabs } else { &[] })
+        command::search(query, if tabs.len() > 1 { &tabs } else { &[] }, keys)
     }
 }
 
@@ -505,14 +512,12 @@ impl App {
     fn start_gpu(&self, event_loop: &ActiveEventLoop) {
         let display = event_loop.owned_display_handle();
         let proxy = self.proxy.clone();
-        let see_through = self.config.see_through();
         std::thread::spawn(move || {
             let start = |backends: wgpu::Backends| {
                 let mut descriptor = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()));
                 descriptor.backends = wgpu::Backends::from_env().unwrap_or(backends);
-                if see_through {
-                    descriptor.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
-                }
+                // Needed for transparent windows.
+                descriptor.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
                 let lost = proxy.clone();
                 Gpu::new(descriptor, move || {
                     let _ = lost.send_event(UserEvent::GpuLost);
@@ -533,7 +538,8 @@ impl App {
         let attributes = Window::default_attributes()
             .with_title("ffs")
             .with_decorations(false)
-            .with_transparent(self.config.see_through())
+            .with_transparent(true)
+            .with_visible(false)
             .with_min_inner_size(LogicalSize::new(480.0, 280.0))
             .with_inner_size(LogicalSize::new(1160.0, 720.0));
         #[cfg(windows)]
@@ -543,14 +549,14 @@ impl App {
                 .with_undecorated_shadow(true)
                 .with_corner_preference(CornerPreference::Round)
                 // Avoids a white backing surface when transparent.
-                .with_no_redirection_bitmap(self.config.see_through())
+                .with_no_redirection_bitmap(true)
         };
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => return eprintln!("ffs: could not open a window: {e}"),
         };
         window.set_ime_allowed(true);
-        platform::blur_behind(&window, self.config.blur && self.config.see_through());
+        platform::blur_behind(&window, self.config.blur);
         trace("window");
         let mut win = Win {
             surface: None,
@@ -567,6 +573,7 @@ impl App {
             mods: ModifiersState::empty(),
             preedit: String::new(),
             palette: None,
+            panel: None,
             mouse: PhysicalPosition::new(-1.0, -1.0),
             mouse_inside: false,
             hits: Vec::new(),
@@ -579,7 +586,6 @@ impl App {
             key_at: None,
             typed: opened,
             next_frame: None,
-            see_through: self.config.see_through(),
             opened,
             drawn: false,
         };
@@ -588,12 +594,19 @@ impl App {
         self.windows.insert(id, win);
         self.open_tab(id, dir, env);
         trace("shell started");
-        if let Some(win) = self.windows.get_mut(&id) {
-            if let Some(gpu) = &self.gpu
-                && let Err(e) = win.attach(gpu)
-            {
-                self.notice = Some(e);
-            }
+        if let (Some(gpu), Some(win)) = (&self.gpu, self.windows.get_mut(&id))
+            && let Err(e) = win.attach(gpu)
+        {
+            self.notice = Some(e);
+        }
+        self.show(id);
+    }
+
+    fn show(&mut self, id: WindowId) {
+        let (Some(gpu), Some(win)) = (&mut self.gpu, self.windows.get_mut(&id)) else { return };
+        if !win.drawn {
+            win.render(gpu, &mut self.fonts, &self.config, self.notice.as_deref());
+            win.window.set_visible(true);
             win.window.focus_window();
         }
     }
@@ -696,7 +709,7 @@ impl App {
         });
     }
 
-    fn reload_config(&mut self, event_loop: &ActiveEventLoop) {
+    fn reload_config(&mut self) {
         let config = match Config::load() {
             Ok(config) => config,
             Err(e) => {
@@ -710,27 +723,51 @@ impl App {
         }
         self.config_broken = false;
         self.notice = None;
-        if config != self.config {
-            if config.font.family != self.config.font.family {
-                (self.fonts, self.notice) = Fonts::new(&config.font.family);
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.clear_glyphs();
-                }
-            }
-            let (old, config) = (std::mem::replace(&mut self.config, config.clone()), config);
-            if old.see_through() != config.see_through() {
-                self.notice = Some("The new opacity shows in the windows you open from now on.".into());
-                self.lose_gpu(event_loop);
-            } else if (&old.wallpaper, &old.theme) != (&config.wallpaper, &config.theme) {
-                self.load_wallpaper();
-            }
-            for win in self.windows.values_mut() {
-                platform::blur_behind(&win.window, config.blur && win.see_through);
-                win.layout(&self.config, &self.fonts);
-                win.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.configure(&self.config));
+        self.apply(config);
+    }
+
+    fn apply(&mut self, config: Config) {
+        if config.font.family != self.config.font.family {
+            (self.fonts, self.notice) = Fonts::new(&config.font.family);
+            if let Some(gpu) = &mut self.gpu {
+                gpu.clear_glyphs();
             }
         }
+        let old = std::mem::replace(&mut self.config, config);
+        let picture = |c: &Config| (c.wallpaper.image.clone(), c.wallpaper.style, c.theme.clone());
+        if picture(&old) != picture(&self.config) {
+            self.load_wallpaper();
+        }
+        for win in self.windows.values_mut() {
+            if old.blur != self.config.blur {
+                platform::blur_behind(&win.window, self.config.blur);
+            }
+            if old.animations != self.config.animations
+                && let Some(panel) = &mut win.panel
+            {
+                panel.restart_demos();
+            }
+            win.layout(&self.config, &self.fonts);
+            win.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.configure(&self.config));
+        }
         self.redraw_all();
+    }
+
+    fn change(&mut self, text: Result<String, String>, save: bool) {
+        let config = text.and_then(|text| {
+            let config = Config::parse(&text)?;
+            if save {
+                settings::save(&text)?;
+            }
+            Ok(config)
+        });
+        match config {
+            Ok(config) => {
+                (self.config_broken, self.notice) = (false, None);
+                self.apply(config);
+            }
+            Err(e) => self.say(&e.replace('\n', " ")),
+        }
     }
 
     fn lose_gpu(&mut self, event_loop: &ActiveEventLoop) {
@@ -802,6 +839,10 @@ impl App {
                     Some(_) => None,
                     None => Some(Palette { query: String::new(), selected: 0 }),
                 };
+                win.window.request_redraw();
+            }
+            Command::Settings => {
+                win.panel = if win.panel.is_some() { None } else { Some(Panel::new()) };
                 win.window.request_redraw();
             }
             Command::Copy => {
@@ -877,6 +918,7 @@ impl App {
         let Some(win) = self.windows.get_mut(&id) else { return };
         match action {
             Action::Tab(i) => win.select_tab(i),
+            Action::CloseTab(i) => self.close_tab(event_loop, id, i),
             Action::NewTab => self.run(event_loop, id, Command::NewTab),
             Action::Palette => self.run(event_loop, id, Command::Palette),
             Action::Split => self.run(event_loop, id, Command::Split),
@@ -898,6 +940,143 @@ impl App {
                 win.window.request_redraw();
             }
             Action::Nothing => {}
+            Action::Settings => self.run(event_loop, id, Command::Settings),
+            Action::ClosePanel => {
+                win.panel = None;
+                win.window.request_redraw();
+            }
+            Action::Panel | Action::Page(_) | Action::Row(..) | Action::Slide(_) => self.panel_click(id, action),
+        }
+    }
+
+    fn close_tab(&mut self, event_loop: &ActiveEventLoop, id: WindowId, i: usize) {
+        let panes = self.windows.get(&id).and_then(|w| w.tabs.get(i)).map_or(0, |t| t.panes.len());
+        (0..panes).rev().for_each(|j| self.close_pane(event_loop, id, i, j));
+    }
+
+    fn set(&mut self, name: &str, value: &str, save: bool) {
+        let text = settings::file_text().and_then(|text| settings::find(name).expect("a setting").write(&text, value));
+        self.change(text, save);
+    }
+
+    fn panel_click(&mut self, id: WindowId, action: Action) {
+        let Some(win) = self.windows.get_mut(&id) else { return };
+        win.window.request_redraw();
+        let (scale, x) = (win.scale(), win.mouse.x as f32);
+        let hit = win.hits.iter().rev().find(|h| h.1 == action).map(|h| h.0);
+        let Some(panel) = &mut win.panel else { return };
+        panel.focused = true;
+        panel.capturing = None;
+        match action {
+            Action::Page(page) => panel.show(page),
+            Action::Slide(i) => {
+                let Some([left, top, width, height]) = hit else { return };
+                let side = (8.0 * scale).round();
+                (panel.selected, panel.sliding) = (i, Some((i, [left + side, top, width - 2.0 * side, height])));
+                self.slide(id, x, false);
+            }
+            Action::Row(i, choice) => {
+                panel.selected = i;
+                self.choose_setting(id, i, Some(choice));
+            }
+            _ => {}
+        }
+    }
+
+    fn slide(&mut self, id: WindowId, x: f32, save: bool) {
+        let Some(panel) = self.windows.get(&id).and_then(|w| w.panel.as_ref()) else { return };
+        if let Some((setting, value)) = panel.slide(&panel.rows(&self.config), x)
+            && (save || setting.read(&self.config) != value)
+        {
+            self.set(setting.name, &value, save);
+        }
+    }
+
+    fn choose_setting(&mut self, id: WindowId, i: usize, choice: Option<usize>) {
+        let Some(panel) = self.windows.get_mut(&id).and_then(|w| w.panel.as_mut()) else { return };
+        let rows = panel.rows(&self.config);
+        match rows.get(i) {
+            Some(SettingRow::Setting(setting, _)) if matches!(setting.kind, Kind::Picture) => {
+                match choice.and_then(settings::picture_choice) {
+                    Some(value) => self.set(setting.name, value, true),
+                    None => self.choose_picture(),
+                }
+            }
+            Some(SettingRow::Setting(setting, _)) => {
+                let chosen = choice.filter(|_| !matches!(setting.kind, Kind::Switch));
+                let value = match chosen {
+                    Some(k) => setting.choices().get(k).cloned(),
+                    None => setting.step(&self.config, true),
+                };
+                if let Some(value) = value {
+                    self.set(setting.name, &value, true);
+                }
+            }
+            Some(SettingRow::Theme(theme, _)) => self.set("theme", theme.name, true),
+            Some(SettingRow::Font(name, _)) => self.set("font", name, true),
+            Some(&SettingRow::Key(command, ..)) => panel.capturing = Some(command),
+            Some(SettingRow::Note(_)) | None => {}
+        }
+    }
+
+    fn choose_picture(&self) {
+        // macOS only opens dialogs from the main thread.
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Choose a wallpaper")
+            .add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
+            .pick_file();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            if let Some(file) = pollster::block_on(dialog) {
+                let _ = proxy.send_event(UserEvent::Picture(file.path().to_owned()));
+            }
+        });
+    }
+
+    fn panel_key(&mut self, id: WindowId, event: &KeyEvent) {
+        let Some(win) = self.windows.get_mut(&id) else { return };
+        win.window.request_redraw();
+        let mods = win.mods;
+        let Some(panel) = &mut win.panel else { return };
+        if let Some(command) = panel.capturing {
+            let chord = match &event.logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    panel.capturing = None;
+                    return;
+                }
+                Key::Named(NamedKey::Backspace) => String::new(),
+                key => match command::pressed(key, mods) {
+                    Some(chord) => chord,
+                    None => return,
+                },
+            };
+            if let Some(other) = command::holder(&chord, &self.config.keys).filter(|&other| other != command) {
+                return self.say(&format!("{chord} already belongs to \"{}\".", command::name(other)));
+            }
+            panel.capturing = None;
+            let text = settings::file_text().and_then(|text| settings::write_key(&text, command::id(command), &chord));
+            return self.change(text, true);
+        }
+        let rows = panel.rows(&self.config);
+        let selected = panel.selected;
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => win.panel = None,
+            Key::Named(NamedKey::Tab) => {
+                let step = if mods.shift_key() { panel.pages() - 1 } else { 1 };
+                panel.show(panel.page + step);
+            }
+            Key::Named(key @ (NamedKey::ArrowUp | NamedKey::ArrowDown)) => {
+                panel.select(*key == NamedKey::ArrowDown, &rows);
+            }
+            Key::Named(key @ (NamedKey::ArrowLeft | NamedKey::ArrowRight)) => {
+                if let Some(SettingRow::Setting(setting, _)) = rows.get(selected)
+                    && let Some(value) = setting.step(&self.config, *key == NamedKey::ArrowRight)
+                {
+                    self.set(setting.name, &value, true);
+                }
+            }
+            Key::Named(NamedKey::Enter | NamedKey::Space) => self.choose_setting(id, selected, None),
+            _ => {}
         }
     }
 
@@ -905,14 +1084,16 @@ impl App {
         let Some(win) = self.windows.get_mut(&id) else { return };
         let Some(palette) = win.palette.take() else { return };
         win.window.request_redraw();
-        if let Some(&(.., command)) = win.entries(&palette.query).get(i) {
+        if let Some(&(.., command)) = win.entries(&palette.query, &self.config.keys).get(i) {
             self.run(event_loop, id, command);
         }
     }
 
     fn palette_key(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: &KeyEvent) {
         let Some(win) = self.windows.get_mut(&id) else { return };
-        let Some(count) = win.palette.as_ref().map(|p| win.entries(&p.query).len().max(1)) else { return };
+        let Some(count) = win.palette.as_ref().map(|p| win.entries(&p.query, &self.config.keys).len().max(1)) else {
+            return;
+        };
         let typed = win.mods.is_empty() || win.mods == ModifiersState::SHIFT;
         let Some(palette) = &mut win.palette else { return };
         match &event.logical_key {
@@ -941,9 +1122,13 @@ impl App {
         let Some(win) = self.windows.get_mut(&id) else { return };
         let mods = win.mods;
         win.typed = Instant::now();
-        let shortcut = command::shortcut(&event.logical_key, mods);
+        let shortcut = command::shortcut(&event.logical_key, mods, &self.config.keys);
         if win.palette.is_some() && !matches!(shortcut, Some(Command::Palette)) {
             return self.palette_key(event_loop, id, &event);
+        }
+        let panel = win.panel.as_ref().filter(|p| p.focused);
+        if panel.is_some_and(|p| p.capturing.is_some() || shortcut.is_none()) {
+            return self.panel_key(id, &event);
         }
         if let Some(command) = shortcut {
             return self.run(event_loop, id, command);
@@ -971,6 +1156,14 @@ impl App {
             MouseButton::Right => 2,
             _ => return,
         };
+        if !pressed && button == MouseButton::Left && win.panel.as_ref().is_some_and(|p| p.sliding.is_some()) {
+            let x = win.mouse.x as f32;
+            self.slide(id, x, true);
+            if let Some(panel) = self.windows.get_mut(&id).and_then(|w| w.panel.as_mut()) {
+                panel.sliding = None;
+            }
+            return;
+        }
         let mut clicks = 1;
         if pressed && button == MouseButton::Left {
             if let Some(edge) = win.edge() {
@@ -988,11 +1181,13 @@ impl App {
         if pressed {
             let action = win.action();
             match (action, button) {
-                (Some(Action::Pane(i)), _) => win.select_pane(i),
-                (Some(Action::Tab(i)), MouseButton::Middle) => {
-                    let panes = win.tabs.get(i).map_or(0, |t| t.panes.len());
-                    return (0..panes).rev().for_each(|j| self.close_pane(event_loop, id, i, j));
+                (Some(Action::Pane(i)), _) => {
+                    if let Some(panel) = &mut win.panel {
+                        (panel.focused, panel.capturing) = (false, None);
+                    }
+                    win.select_pane(i);
                 }
+                (Some(Action::Tab(i)), MouseButton::Middle) => return self.close_tab(event_loop, id, i),
                 (Some(action), MouseButton::Left) => return self.click(event_loop, id, action, clicks == 2),
                 _ => return,
             }
@@ -1042,6 +1237,9 @@ impl App {
         let before = win.mouse_cell();
         win.mouse = position;
         win.mouse_inside = true;
+        if win.panel.as_ref().is_some_and(|p| p.sliding.is_some()) {
+            return self.slide(id, position.x as f32, false);
+        }
         let cell = win.mouse_cell();
         if win.selecting {
             let Some((point, side)) = win.mouse_point() else { return };
@@ -1063,7 +1261,9 @@ impl App {
         let icon = match (win.edge(), action) {
             (Some(edge), _) => edge.into(),
             (_, Some(Action::Pane(_))) => CursorIcon::Text,
-            (_, None | Some(Action::MoveWindow | Action::Dismiss | Action::Nothing)) => CursorIcon::Default,
+            (_, None | Some(Action::MoveWindow | Action::Dismiss | Action::Nothing | Action::Panel)) => {
+                CursorIcon::Default
+            }
             _ => CursorIcon::Pointer,
         };
         if icon != win.icon {
@@ -1105,6 +1305,14 @@ impl App {
         win.wheel -= lines as f32;
         if lines == 0 {
             return;
+        }
+        let action = win.action();
+        if let Some(panel) = &mut win.panel
+            && matches!(action, Some(Action::Panel | Action::Page(_) | Action::Row(..) | Action::Slide(_)))
+        {
+            let rows = panel.rows(&self.config).len();
+            panel.scroll(lines, rows);
+            return win.window.request_redraw();
         }
         let (mods, cell) = (win.mods, win.mouse_cell());
         let under = match win.action() {
@@ -1288,6 +1496,8 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 self.gpu = Some(gpu);
+                let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+                ids.into_iter().for_each(|id| self.show(id));
                 self.load_wallpaper();
             }
             UserEvent::GpuReady(Err(e)) => {
@@ -1295,8 +1505,11 @@ impl ApplicationHandler<UserEvent> for App {
                 platform::notify("ffs cannot draw", &e);
             }
             UserEvent::GpuLost => self.lose_gpu(event_loop),
-            UserEvent::ConfigChanged => self.reload_config(event_loop),
-            UserEvent::Wallpaper(wallpaper, picture) if wallpaper == self.config.wallpaper => {
+            UserEvent::ConfigChanged => self.reload_config(),
+            UserEvent::Wallpaper(wallpaper, picture)
+                if (&wallpaper.image, wallpaper.style)
+                    == (&self.config.wallpaper.image, self.config.wallpaper.style) =>
+            {
                 let picture = picture.inspect_err(|e| self.notice = Some(e.clone())).ok();
                 if let Some(gpu) = &mut self.gpu {
                     gpu.set_wallpaper(picture);
@@ -1304,6 +1517,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw_all();
             }
             UserEvent::Wallpaper(..) => {}
+            UserEvent::Picture(path) => self.set("wallpaper", &path.to_string_lossy(), true),
             UserEvent::Request(Request::Open(dir)) => self.open_window(event_loop, &dir, platform::current_env()),
             UserEvent::Request(Request::Quit) => {
                 self.windows.clear();
@@ -1333,12 +1547,7 @@ impl ApplicationHandler<UserEvent> for App {
                 win.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
-                let Some(gpu) = &mut self.gpu else {
-                    if !win.see_through {
-                        platform::fill(&win.window, self.config.theme().bg);
-                    }
-                    return;
-                };
+                let Some(gpu) = &mut self.gpu else { return };
                 win.render(gpu, &mut self.fonts, &self.config, self.notice.as_deref());
                 if let Some(at) = win.key_at.take() {
                     trace(&format!("key to frame {:.2} ms, at", at.elapsed().as_secs_f64() * 1e3));

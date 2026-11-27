@@ -60,27 +60,6 @@ pub fn blur_behind(window: &winit::window::Window, on: bool) {
     window.set_blur(on);
 }
 
-pub fn fill(window: &winit::window::Window, color: crate::theme::Rgb) {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, GetDC, ReleaseDC};
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-        let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else { return };
-        let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
-        let size = window.inner_size();
-        let area = RECT { left: 0, top: 0, right: size.width as i32, bottom: size.height as i32 };
-        let brush = CreateSolidBrush(u32::from_le_bytes([color[0], color[1], color[2], 0]));
-        let dc = GetDC(hwnd);
-        FillRect(dc, &area, brush);
-        ReleaseDC(hwnd, dc);
-        DeleteObject(brush);
-    }
-    #[cfg(not(windows))]
-    let _ = (window, color);
-}
-
 #[cfg(windows)]
 pub fn current_env() -> HashMap<String, String> {
     use windows_sys::Win32::Foundation::CloseHandle;

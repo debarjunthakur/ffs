@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::font::Variant;
+use crate::font::{PLAIN, Variant};
 use crate::theme::Rgb;
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Style {
     None,
@@ -32,7 +32,7 @@ pub const BACKSPACE: &[Style] = &[Dissolve, Blink, Erase, Particles, Accelerate,
 pub const COMPLETION: &[Style] = &[Scramble, Typeout, Particles, Snap, Blur, None];
 pub const HISTORY: &[Style] = &[Wipe, Blur, Typeout, Scramble, Particles, None];
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Animations {
     pub enabled: Option<bool>,
@@ -59,6 +59,12 @@ impl Default for Animations {
             reveal: true,
             power: true,
         }
+    }
+}
+
+impl Animations {
+    pub fn on(&self) -> bool {
+        self.enabled.unwrap_or_else(|| !crate::platform::reduced_motion())
     }
 }
 
@@ -187,6 +193,33 @@ const SWEEP: Duration = Duration::from_millis(280);
 impl Effects {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    pub fn demo(&mut self, style: Style, text: &str, typed: bool, leaves: bool, config: &Animations) {
+        self.clear();
+        self.speed = config.speed;
+        let shown: Vec<Shown> = text.chars().map(|c| Shown { c, color: [0; 3], variant: PLAIN, span: 1 }).collect();
+        let line = Screen {
+            cells: shown,
+            columns: text.len(),
+            history: 0,
+            alternate: false,
+            cursor: 0,
+            cursor_visible: true,
+            input: Option::None,
+        };
+        let quiet = Animations { power: false, ..config.clone() };
+        let (way, ms) = if leaves { (Way::Leave, 450) } else { (Way::Arrive, if typed { 550 } else { 750 }) };
+        let now = Instant::now();
+        let n = line.cells.len();
+        if typed {
+            for i in 0..n {
+                let at = now + Duration::from_millis(90 * i as u64).div_f32(config.speed);
+                self.begin(&line, style, way, ms, i..i + 1, at, &quiet);
+            }
+        } else {
+            self.begin(&line, style, way, ms, 0..n, now, &quiet);
+        }
     }
 
     pub fn press(&mut self, key: Pressed, config: &Animations) {

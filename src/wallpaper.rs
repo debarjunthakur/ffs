@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
 use image::{DynamicImage, GenericImageView, Rgba, RgbaImage, imageops::FilterType};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::theme::{Rgb, Theme};
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Wallpaper {
     pub image: String,
@@ -13,7 +13,7 @@ pub struct Wallpaper {
     pub transparency: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Look {
     Image,
