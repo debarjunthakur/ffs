@@ -8,6 +8,14 @@ pub fn attach_console() {
     }
 }
 
+pub fn no_window(_command: &mut std::process::Command) {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        _command,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+    );
+}
+
 pub fn let_others_take_focus() {
     #[cfg(windows)]
     unsafe {

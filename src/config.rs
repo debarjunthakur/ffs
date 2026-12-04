@@ -14,6 +14,7 @@ pub struct Config {
     pub scrollback: usize,
     pub padding: f32,
     pub background: bool,
+    pub prewarm: bool,
     pub notifications: bool,
     pub shell_integration: bool,
     pub cursor_blink: bool,
@@ -49,6 +50,7 @@ impl Default for Config {
             scrollback: 10_000,
             padding: 24.0,
             background: true,
+            prewarm: true,
             notifications: true,
             shell_integration: true,
             cursor_blink: true,
@@ -75,6 +77,13 @@ impl Config {
             return Some(path.into());
         }
         Some(dirs::config_dir()?.join("ffs").join("ffs.toml"))
+    }
+
+    pub fn data_dir() -> Option<PathBuf> {
+        match std::env::var_os("FFS_CONFIG") {
+            Some(path) => PathBuf::from(path).parent().map(Into::into),
+            None => Some(dirs::data_local_dir()?.join("ffs")),
+        }
     }
 
     pub fn load() -> Result<Self, String> {

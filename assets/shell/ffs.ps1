@@ -23,6 +23,7 @@ function global:prompt {
     $text = (& $ffs.Prompt) -join ''
     $global:LASTEXITCODE = $code
     if (-not $text) { $text = 'PS>' }
+    $ffs.Lines = $text.Split("`n").Count - 1
     "$text$([char]27)]133;B$([char]7)"
 }
 
@@ -37,6 +38,22 @@ if (Test-Path Function:\Invoke-AnitermRun) {
     function global:Invoke-AnitermCursor([string]$Function, $Key, $Arg) { [Microsoft.PowerShell.PSConsoleReadLine]::$Function($Key, $Arg) }
     function global:Test-AnitermParticles { $false }
     function global:Show-AnitermHint { }
+}
+
+# Moves the spare shell to another folder.
+if ($env:FFS_GO) {
+    $global:FfsShell.Go = $env:FFS_GO
+    Remove-Item Env:\FFS_GO
+    Set-PSReadLineKeyHandler -Chord F20 -BriefDescription FfsGo -ScriptBlock {
+        $ffs = $global:FfsShell
+        if (-not [IO.File]::Exists($ffs.Go)) { return }
+        Set-Location -LiteralPath ([IO.File]::ReadAllText($ffs.Go))
+        [IO.File]::Delete($ffs.Go)
+        $top = [Math]::Max(0, [Console]::CursorTop - $ffs.Lines)
+        [Console]::SetCursorPosition(0, $top)
+        [Console]::Write("$([char]27)[J")
+        [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt($null, $top)
+    }
 }
 
 if ($global:FfsShell.ReadLine) {

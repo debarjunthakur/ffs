@@ -18,8 +18,11 @@ mod session;
 mod settings;
 mod shell;
 mod theme;
+mod tray;
 mod ui;
 mod wallpaper;
+mod warm;
+mod why;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,6 +34,7 @@ use winit::event_loop::EventLoop;
 pub enum UserEvent {
     Term(u64, alacritty_terminal::event::Event),
     Shell(u64, session::ShellEvent),
+    Spare(Result<Box<warm::Spare>, String>),
     GpuReady(Result<Box<gpu::Gpu>, String>),
     GpuLost,
     ConfigChanged,
@@ -60,6 +64,8 @@ const HELP: &str = "ffs, a fast, animated terminal
   ffs wallpaper desktop ascii 60
   ffs typing blur
 
+  ffs why-slow               what makes your shell start slowly
+
   ffs --version
   ffs --help";
 
@@ -79,6 +85,10 @@ fn main() -> ExitCode {
         [] => session::start_dir(),
         ["--help" | "-h"] => return say(HELP, true),
         ["--version" | "-V"] => return say(concat!("ffs ", env!("CARGO_PKG_VERSION")), true),
+        ["why-slow"] => {
+            let done = why::report();
+            return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
+        }
         ["quit"] => {
             let stopped = resident::send(&resident::Request::Quit);
             return say(if stopped { "ffs stopped." } else { "ffs is not running." }, true);
