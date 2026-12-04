@@ -34,7 +34,7 @@ const fn setting(name: &'static str, path: &'static [&'static str], label: &'sta
 
 use Kind::*;
 
-static SETTINGS: [Setting; 23] = [
+static SETTINGS: [Setting; 24] = [
     setting("theme", &["theme"], "Theme", Kind::Theme),
     setting("opacity", &["opacity"], "Opacity", Number(10.0, 100.0, 5.0, "%")),
     setting("blur", &["blur"], "Blur what shows through", Switch),
@@ -57,6 +57,7 @@ static SETTINGS: [Setting; 23] = [
     setting("power", &["animations", "power"], "Sparks and cursor trail", Switch),
     setting("scrollback", &["scrollback"], "Lines to scroll back", Number(0.0, 100_000.0, 1000.0, "")),
     setting("background", &["background"], "Keep running for a fast next start", Switch),
+    setting("prewarm", &["prewarm"], "Keep a shell ready for the next tab", Switch),
     setting("notifications", &["notifications"], "Notifications", Switch),
 ];
 
@@ -325,7 +326,7 @@ impl Panel {
                 "power",
             ]),
             4 => {
-                let mut rows = named(&["background", "notifications", "scrollback"]);
+                let mut rows = named(&["background", "prewarm", "notifications", "scrollback"]);
                 rows.push(Row::Note("The shell to start is set in ffs.toml, see the README."));
                 rows
             }

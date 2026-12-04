@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use alacritty_terminal::event::Event as TermEvent;
+use alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -27,7 +27,8 @@ use crate::resident::Request;
 use crate::session::{GridSize, Session, ShellEvent};
 use crate::settings::{self, Kind, Panel, Row as SettingRow};
 use crate::ui::{self, Action};
-use crate::{UserEvent, blocks, draw, keys, platform, trace};
+use crate::warm::{self, Spare};
+use crate::{UserEvent, blocks, draw, keys, platform, trace, tray};
 
 const LONG: Duration = Duration::from_secs(10);
 const FRAME: Duration = Duration::from_millis(8);
@@ -46,6 +47,9 @@ pub struct App {
     clipboard: Option<arboard::Clipboard>,
     first_dir: Option<PathBuf>,
     resident: bool,
+    spare: Option<Box<Spare>>,
+    warming: Option<(u64, Vec<TermEvent>)>,
+    tray: Option<tray::Tray>,
     _watcher: Option<notify::RecommendedWatcher>,
 }
 
@@ -506,6 +510,9 @@ impl App {
             clipboard: None,
             first_dir: Some(first_dir),
             resident,
+            spare: None,
+            warming: None,
+            tray: None,
         }
     }
 
@@ -614,8 +621,14 @@ impl App {
     fn start_session(&mut self, id: WindowId, dir: &Path, n: usize, env: HashMap<String, String>) -> Option<Pane> {
         let win = self.windows.get(&id)?;
         let (cell, (area, at, grid)) = (win.cell, win.place(&self.config, n - 1, n));
-        self.next_session += 1;
-        match Session::start(self.next_session, &self.config, dir, grid, cell, env, self.proxy.clone()) {
+        let session = match self.take_spare(dir, &env, grid, cell) {
+            Some(session) => Ok(session),
+            None => {
+                self.next_session += 1;
+                Session::start(self.next_session, &self.config, dir, grid, cell, env, self.proxy.clone())
+            }
+        };
+        match session {
             Ok(session) => Some(Pane {
                 session,
                 area,
@@ -632,6 +645,51 @@ impl App {
                 None
             }
         }
+    }
+
+    fn take_spare(
+        &mut self,
+        dir: &Path,
+        env: &HashMap<String, String>,
+        grid: GridSize,
+        cell: Cell,
+    ) -> Option<Session> {
+        if !self.spare.as_ref()?.is_current(env) {
+            self.spare = None;
+            return None;
+        }
+        let spare = self.spare.as_mut()?;
+        if spare.grid != grid {
+            spare.grid = grid;
+            spare.session.resize(grid, cell);
+        }
+        if !spare.go_to(dir) {
+            return None;
+        }
+        trace("took the spare shell");
+        self.spare.take().map(|spare| spare.session)
+    }
+
+    fn warm_up(&mut self, grid: GridSize, cell: Cell) {
+        if !self.config.prewarm || !self.config.shell_integration || self.spare.is_some() || self.warming.is_some() {
+            return;
+        }
+        let Some(folder) = Config::data_dir() else { return };
+        self.next_session += 1;
+        let id = self.next_session;
+        self.warming = Some((id, Vec::new()));
+        let (config, proxy) = (self.config.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let started = SystemTime::now();
+            let env = platform::current_env();
+            let go = folder.join(format!("go-{}-{id}.txt", std::process::id()));
+            let mut with_go = env.clone();
+            with_go.insert("FFS_GO".into(), go.to_string_lossy().into_owned());
+            let home = warm::home().unwrap_or(Path::new("."));
+            let spare = Session::start(id, &config, home, grid, cell, with_go, proxy.clone())
+                .map(|session| Box::new(Spare { session, grid, env, started, go }));
+            let _ = proxy.send_event(UserEvent::Spare(spare));
+        });
     }
 
     fn open_tab(&mut self, id: WindowId, dir: &Path, env: HashMap<String, String>) {
@@ -734,6 +792,11 @@ impl App {
             }
         }
         let old = std::mem::replace(&mut self.config, config);
+        let shell = |c: &Config| (c.shell.clone(), c.shell_integration, c.prewarm, c.scrollback);
+        if shell(&old) != shell(&self.config) {
+            self.spare = None;
+        }
+        self.update_tray();
         let picture = |c: &Config| (c.wallpaper.image.clone(), c.wallpaper.style, c.theme.clone());
         if picture(&old) != picture(&self.config) {
             self.load_wallpaper();
@@ -751,6 +814,15 @@ impl App {
             win.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.configure(&self.config));
         }
         self.redraw_all();
+    }
+
+    fn update_tray(&mut self) {
+        let wanted = self.resident && self.config.background;
+        if !wanted {
+            self.tray = None;
+        } else if self.tray.is_none() {
+            self.tray = tray::show(self.proxy.clone());
+        }
     }
 
     fn change(&mut self, text: Result<String, String>, save: bool) {
@@ -1351,15 +1423,45 @@ impl App {
         })
     }
 
+    fn answer(session: &Session, size: WindowSize, config: &Config, event: TermEvent) -> Option<TermEvent> {
+        let reply = match event {
+            TermEvent::PtyWrite(text) => text,
+            TermEvent::ColorRequest(index, reply) => {
+                let [r, g, b] = draw::table_color(index, session.term.lock().colors(), config.theme());
+                reply(TermRgb { r, g, b })
+            }
+            TermEvent::TextAreaSizeRequest(reply) => reply(size),
+            other => return Some(other),
+        };
+        session.write(reply.into_bytes());
+        None
+    }
+
+    fn spare_event(&mut self, session: u64, event: TermEvent) {
+        if let Some((id, early)) = &mut self.warming
+            && *id == session
+        {
+            return early.push(event);
+        }
+        let Some(spare) = self.spare.as_mut().filter(|s| s.session.id == session) else { return };
+        let cell = self.fonts.cell(self.config.font.size, self.config.font.line_height);
+        match Self::answer(&spare.session, spare.grid.window_size(cell), &self.config, event) {
+            Some(TermEvent::Title(title)) => spare.session.title = short_title(title),
+            Some(TermEvent::ChildExit(_) | TermEvent::Exit) => self.spare = None,
+            _ => {}
+        }
+    }
+
     fn term_event(&mut self, event_loop: &ActiveEventLoop, session: u64, event: TermEvent) {
-        let Some((id, i, j)) = self.find(session) else { return };
+        let Some((id, i, j)) = self.find(session) else { return self.spare_event(session, event) };
         let Some(win) = self.windows.get_mut(&id) else { return };
         let visible = i == win.active && win.tabs[i].visible().contains(&j);
         let cell = win.cell;
         let pane = &mut win.tabs[i].panes[j];
+        let size = pane.grid.window_size(cell);
+        let Some(event) = Self::answer(&pane.session, size, &self.config, event) else { return };
         match event {
             TermEvent::Wakeup if visible => win.window.request_redraw(),
-            TermEvent::PtyWrite(text) => pane.session.write(text.into_bytes()),
             TermEvent::Title(title) => {
                 pane.session.title = short_title(title);
                 win.seen();
@@ -1367,14 +1469,6 @@ impl App {
             TermEvent::ResetTitle => {
                 pane.session.title.clear();
                 win.seen();
-            }
-            TermEvent::ColorRequest(index, reply) => {
-                let [r, g, b] = draw::table_color(index, pane.session.term.lock().colors(), self.config.theme());
-                pane.session.write(reply(TermRgb { r, g, b }).into_bytes());
-            }
-            TermEvent::TextAreaSizeRequest(reply) => {
-                let size = pane.grid.window_size(cell);
-                pane.session.write(reply(size).into_bytes());
             }
             TermEvent::ClipboardStore(ClipboardType::Clipboard, text) => self.copy(text),
             TermEvent::Bell => self.call_user(session, "wants your attention"),
@@ -1384,13 +1478,24 @@ impl App {
     }
 
     fn shell_event(&mut self, session: u64, event: ShellEvent) {
-        let Some((id, i, j)) = self.find(session) else { return };
+        let Some((id, i, j)) = self.find(session) else {
+            if let (Some(spare), ShellEvent::Prompt { folder, branch }) = (&mut self.spare, event)
+                && spare.session.id == session
+            {
+                (spare.session.folder, spare.session.branch) = (Some(folder), branch);
+                trace("spare shell ready");
+            }
+            return;
+        };
         let Some(win) = self.windows.get_mut(&id) else { return };
         let pane = &mut win.tabs[i].panes[j];
         match event {
             ShellEvent::Prompt { folder, branch } => {
                 (pane.session.folder, pane.session.branch) = (Some(folder), branch);
                 win.seen();
+                trace("prompt");
+                let (grid, cell) = (win.place(&self.config, 0, 1).2, win.cell);
+                self.warm_up(grid, cell);
             }
             ShellEvent::Done { command, took, failed } => {
                 pane.session.took = Some(took);
@@ -1499,6 +1604,18 @@ impl ApplicationHandler<UserEvent> for App {
                 let ids: Vec<WindowId> = self.windows.keys().copied().collect();
                 ids.into_iter().for_each(|id| self.show(id));
                 self.load_wallpaper();
+                self.update_tray();
+            }
+            UserEvent::Spare(spare) => {
+                let early = self.warming.take().map_or(Vec::new(), |w| w.1);
+                match spare {
+                    Ok(spare) => {
+                        let id = spare.session.id;
+                        self.spare = Some(spare);
+                        early.into_iter().for_each(|event| self.spare_event(id, event));
+                    }
+                    Err(e) => eprintln!("ffs: no spare shell: {e}"),
+                }
             }
             UserEvent::GpuReady(Err(e)) => {
                 eprintln!("ffs: {e}");
@@ -1520,6 +1637,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Picture(path) => self.set("wallpaper", &path.to_string_lossy(), true),
             UserEvent::Request(Request::Open(dir)) => self.open_window(event_loop, &dir, platform::current_env()),
             UserEvent::Request(Request::Quit) => {
+                (self.spare, self.tray) = (None, None);
                 self.windows.clear();
                 event_loop.exit();
             }

@@ -22,6 +22,7 @@ Windows needs the MSVC toolchain with the C++ Build Tools. Build from PowerShell
 | `ffs settings` | list all settings |
 | `ffs theme nord` | change a setting, open windows follow |
 | `ffs theme` | show the choices |
+| `ffs why-slow` | find slow lines in your shell profile |
 
 | keys (Cmd instead of Ctrl+Shift on macOS) | |
 |---|---|
@@ -39,6 +40,8 @@ Shift selects text in programs that use the mouse.
 
 ffs stays in the background after the last window closes, so the next one opens at once.
 `background = false` turns that off.
+
+It also keeps one shell started for the next tab or window. `prewarm = false` turns that off.
 
 ### Command blocks
 
@@ -98,6 +101,7 @@ theme = "ffs"
 scrollback = 10000
 padding = 24
 background = true
+prewarm = true
 notifications = true
 shell_integration = true
 
