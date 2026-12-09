@@ -17,6 +17,8 @@ pub enum Command {
     OtherPane,
     Palette,
     Settings,
+    Suggest,
+    Record,
     Copy,
     Paste,
     CopyOutput,
@@ -42,13 +44,15 @@ const fn listed(icon: char, name: &'static str, id: &'static str, key: &'static 
     Listed { icon, name, id, key, command }
 }
 
-const LISTED: [Listed; 17] = [
+const LISTED: [Listed; 19] = [
     listed(icon::ADD, "New tab", "new-tab", "T", Command::NewTab),
     listed(icon::WINDOW, "New window", "new-window", "N", Command::NewWindow),
     listed(icon::SPLIT, "Split pane on or off", "split", "D", Command::Split),
     listed(icon::SPLIT, "Go to the other pane", "other-pane", "J", Command::OtherPane),
     listed(icon::CLOSE, "Close pane or tab", "close", "W", Command::Close),
     listed(icon::SETTINGS, "Settings", "settings", ",", Command::Settings),
+    listed(icon::SEARCH, "Suggest commands and files", "suggest", "Space", Command::Suggest),
+    listed(icon::WINDOW, "Start or stop recording", "record", "M", Command::Record),
     listed(icon::UP, "Previous command", "previous-command", "Up", Command::PreviousBlock),
     listed(icon::DOWN, "Next command", "next-command", "Down", Command::NextBlock),
     listed(icon::COPY, "Copy output of command", "copy-output", "O", Command::CopyOutput),
@@ -91,6 +95,8 @@ pub fn chord(i: usize, keys: &Keys) -> String {
     }
     let letter = key.chars().all(char::is_alphabetic);
     match (MAC, letter) {
+        // Cmd+Space is Spotlight.
+        _ if key == "Space" => "Ctrl+Space".into(),
         (true, _) => format!("Cmd+{key}"),
         (false, true) => format!("Ctrl+Shift+{key}"),
         (false, false) => format!("Ctrl+{key}"),

@@ -1,3 +1,4 @@
+use crate::complete::{Item, Kind};
 use crate::font::UiFont::{Medium, SemiBold};
 use crate::gpu::{Frame, Rect};
 use crate::theme::{Rgb, Theme, Ui, mix};
@@ -49,6 +50,7 @@ pub enum Action {
     Pane(usize),
     Block(usize, u32),
     Entry(usize),
+    Suggestion(usize),
     Dismiss,
     Nothing,
     Settings,
@@ -92,7 +94,7 @@ pub struct View {
     pub palette_keys: String,
     pub status: (String, String),
     pub palette: Option<Palette>,
-    pub notice: Option<String>,
+    pub notice: Option<(String, bool)>,
 }
 
 pub fn contains([x, y, w, h]: Rect, (px, py): (f32, f32)) -> bool {
@@ -265,9 +267,10 @@ fn status_line(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mu
     let (w, h) = (frame.size.0, u(STATUS));
     let top = frame.size.1 - h;
     let mid = top + (h / 2.0).round();
-    if let Some(notice) = &view.notice {
-        frame.fill([0.0, top, w, h], 0.0, ui.danger_bg);
-        frame.label(notice, (u(24.0), mid), Medium, 12.0 * s, ui.danger, w - u(48.0));
+    if let Some((notice, bad)) = &view.notice {
+        let (bg, fg) = if *bad { (ui.danger_bg, ui.danger) } else { (ui.pressed, theme.fg) };
+        frame.fill([0.0, top, w, h], 0.0, bg);
+        frame.label(notice, (u(24.0), mid), Medium, 12.0 * s, fg, w - u(48.0));
         return;
     }
     frame.base([0.0, top, w, h], ui.bar);
@@ -285,6 +288,69 @@ fn status_line(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mu
     if w > 480.0 * s {
         frame.label(&view.status.1, (gear[0] - u(10.0) - text_w, mid), Medium, 12.0 * s, ui.muted, f32::MAX);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn suggestions(
+    frame: &mut Frame,
+    at: (f32, f32),
+    items: &[Item],
+    selected: usize,
+    theme: &Theme,
+    s: f32,
+    mouse: (f32, f32),
+    hits: &mut Vec<(Rect, Action)>,
+) {
+    const ROWS: usize = 8;
+    let ui = theme.ui();
+    let u = |v: f32| (v * s).round();
+    let first = selected.saturating_sub(ROWS - 1);
+    let rows = items.len().min(ROWS);
+    let text_w = items.iter().map(|i| frame.label_width(&i.text, Medium, 13.0 * s)).fold(0.0, f32::max);
+    let w = (text_w + u(64.0)).clamp(u(220.0), u(560.0)).min(frame.size.0 - u(32.0));
+    let h = rows as f32 * u(28.0) + u(12.0);
+    let below = at.1 + frame.cell.h + u(4.0);
+    let y = if below + h < frame.size.1 - u(STATUS) { below } else { (at.1 - h - u(4.0)).max(0.0) };
+    let x = (at.0 - u(34.0)).clamp(u(16.0), frame.size.0 - w - u(16.0));
+    frame.fade([x + u(4.0), y + u(8.0), w - u(8.0), h - u(4.0)], 10.0 * s, 14.0 * s, [0; 3], 56);
+    frame.fill([x - 1.0, y - 1.0, w + 2.0, h + 2.0], 11.0 * s, ui.line);
+    frame.fill([x, y, w, h], 10.0 * s, theme.bg);
+    hits.push(([x, y, w, h], Action::Nothing));
+    for (i, item) in items.iter().enumerate().skip(first).take(rows) {
+        let rect = [x + u(6.0), y + u(6.0) + (i - first) as f32 * u(28.0), w - u(12.0), u(28.0)];
+        let mid = rect[1] + u(14.0);
+        if i == selected {
+            frame.fill(rect, 6.0 * s, ui.pressed);
+        } else if contains(rect, mouse) {
+            frame.fill(rect, 6.0 * s, ui.bar);
+        }
+        let icon = match item.kind {
+            Kind::Command => "\u{f02da}",
+            Kind::Folder => "\u{f024b}",
+            Kind::File => "\u{f0214}",
+        };
+        let color = if i == selected { theme.accent } else { ui.muted };
+        frame.label(icon, (x + u(14.0), mid), Medium, 13.0 * s, color, f32::MAX);
+        frame.label(&item.text, (x + u(36.0), mid), Medium, 13.0 * s, theme.fg, w - u(52.0));
+        hits.push((rect, Action::Suggestion(i)));
+    }
+    if items.len() > rows {
+        let (size, from) = (rows as f32 / items.len() as f32, first as f32 / items.len() as f32);
+        let track = h - u(12.0);
+        frame.fill([x + w - u(5.0), y + u(6.0) + track * from, u(3.0), track * size], 1.5 * s, ui.pressed);
+    }
+}
+
+pub fn recording(frame: &mut Frame, time: std::time::Duration, keys: &str, theme: &Theme, s: f32) {
+    let ui = theme.ui();
+    let u = |v: f32| (v * s).round();
+    let text = format!("{}:{:02}  {keys} to stop", time.as_secs() / 60, time.as_secs() % 60);
+    let w = frame.label_width(&text, Medium, 12.0 * s) + u(34.0);
+    let mid = frame.size.1 - (STATUS * s / 2.0).round();
+    let x = ((frame.size.0 - w) / 2.0).round();
+    frame.fill([x, mid - u(11.0), w, u(22.0)], 11.0 * s, ui.danger_bg);
+    frame.fill([x + u(10.0), mid - u(4.0), u(8.0), u(8.0)], 4.0 * s, ui.danger);
+    frame.label(&text, (x + u(24.0), mid), Medium, 12.0 * s, ui.danger, f32::MAX);
 }
 
 pub fn palette_rows(height: f32, scale: f32) -> usize {
