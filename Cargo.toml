@@ -22,6 +22,8 @@ winit = "0.30.13"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
 toml_edit = "0.25.22"
 rfd = "0.18.0"
+gif = "0.14.2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
