@@ -34,6 +34,9 @@ fn vertex(@builtin(vertex_index) i: u32, quad: Quad) -> Pixel {
     if quad.kind == 1u || quad.kind == 2u {
         let spread = glyph_spread(quad.shape);
         out.uv = mix(quad.uv.xy, quad.uv.zw, (corner * (quad.shape.xy + 2.0 * spread) - spread) / quad.shape.xy);
+    } else if quad.kind >= 16u {
+        let spread = f32((quad.kind >> 8u) & 255u);
+        out.uv = mix(quad.uv.xy, quad.uv.zw, (corner * (quad.shape.xy + 2.0 * spread) - spread) / quad.shape.xy);
     } else if quad.kind == 3u {
         out.from_center = (corner - 0.5) * quad.shape.xy;
     }
@@ -111,4 +114,21 @@ fn fragment(in: Pixel) -> @location(0) vec4<f32> {
 @fragment
 fn base(in: Pixel) -> @location(0) vec4<f32> {
     return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+}
+
+struct Letter {
+    at: vec2<f32>,        // 0..1 inside the glyph, outside of that around it
+    size: vec2<f32>,      // px
+    progress: f32,        // 0 gone, 1 settled
+    seed: f32,            // 0..1 per letter
+    color: vec3<f32>,
+    place: vec4<f32>,     // atlas rect
+};
+
+fn glyph(letter: Letter, at: vec2<f32>) -> f32 {
+    return ink(mix(letter.place.xy, letter.place.zw, at), letter.place).a;
+}
+
+fn noise(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.547);
 }

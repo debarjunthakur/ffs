@@ -6,8 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::font::{PLAIN, Variant};
 use crate::theme::Rgb;
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Style {
     None,
     Glitch,
@@ -23,9 +22,42 @@ pub enum Style {
     Typeout,
     Snap,
     Wipe,
+    Pack(&'static str),
 }
 
 use Style::*;
+
+const OWN: [Style; 14] = [
+    None, Glitch, Blink, Particles, Blur, Spring, Tracking, Dissolve, Erase, Accelerate, Scramble, Typeout, Snap, Wipe,
+];
+
+impl Style {
+    pub fn name(self) -> String {
+        match self {
+            Pack(name) => name.into(),
+            own => format!("{own:?}").to_lowercase(),
+        }
+    }
+}
+
+pub fn is_own(name: &str) -> bool {
+    OWN.iter().any(|s| s.name() == name)
+}
+
+impl<'de> Deserialize<'de> for Style {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(from)?;
+        let own = OWN.iter().copied().find(|s| s.name() == name);
+        own.or_else(|| Some(Pack(crate::packs::effect(&name)?.name)))
+            .ok_or_else(|| serde::de::Error::custom(format!("there is no effect named \"{name}\"")))
+    }
+}
+
+impl Serialize for Style {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&self.name())
+    }
+}
 
 pub const TYPING: &[Style] = &[Glitch, Blink, Particles, Blur, Spring, Tracking, None];
 pub const BACKSPACE: &[Style] = &[Dissolve, Blink, Erase, Particles, Accelerate, Blur, None];
@@ -122,6 +154,7 @@ pub struct Motion {
     pub instead: Option<char>,
     pub dust: Option<f32>,
     pub flash: f32,
+    pub pack: Option<(&'static str, f32)>,
 }
 
 const STILL: Motion = Motion {
@@ -134,6 +167,7 @@ const STILL: Motion = Motion {
     instead: Option::None,
     dust: Option::None,
     flash: 0.0,
+    pack: Option::None,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -599,6 +633,7 @@ impl Effect {
             Blink => Motion { alpha: 0.5 - 0.5 * (progress * 9.42478).cos(), ..still },
             Wipe | Accelerate => Motion { blur: soft * 2.0, dy: soft * 0.12, alpha, ..still },
             Dissolve => Motion { blur: soft * 7.0, scale: 1.0 + soft * 0.4, dy: -soft * 0.55, alpha, ..still },
+            Pack(name) => Motion { pack: Some((name, progress)), ..still },
             Erase => Motion { instead: Some('_'), ..still },
             Typeout => still,
             _ => Motion { blur: soft * 6.0, scale: 1.0 + soft * 0.25, dy: soft * 0.2, alpha, ..still },
