@@ -741,7 +741,12 @@ impl App {
     }
 
     fn close_window(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
-        self.windows.remove(&id);
+        if self.recorder.as_ref().is_some_and(|r| r.window == id) {
+            self.stop_recording();
+        }
+        if let Some(win) = self.windows.remove(&id) {
+            platform::hide(&win.window);
+        }
         if self.windows.is_empty() && !(self.resident && self.config.background) {
             event_loop.exit();
         }
@@ -1638,7 +1643,8 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Request(Request::Open(dir)) => self.open_window(event_loop, &dir, platform::current_env()),
             UserEvent::Request(Request::Quit) => {
                 (self.spare, self.tray) = (None, None);
-                self.windows.clear();
+                self.stop_recording();
+                self.windows.drain().for_each(|(_, win)| platform::hide(&win.window));
                 event_loop.exit();
             }
         }
