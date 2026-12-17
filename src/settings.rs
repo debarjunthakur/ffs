@@ -8,6 +8,7 @@ use crate::font::PLAIN;
 use crate::font::UiFont::{Medium, SemiBold};
 use crate::fx::{self, Effects, Style};
 use crate::gpu::{Frame, Rect};
+use crate::packs;
 use crate::theme::{THEMES, Theme};
 use crate::ui::{Action, contains, icon};
 
@@ -15,7 +16,7 @@ pub enum Kind {
     Switch,
     Number(f64, f64, f64, &'static str),
     Style(&'static [Style]),
-    Look,
+    Choice(&'static [&'static str]),
     Theme,
     Font,
     Picture,
@@ -34,7 +35,7 @@ const fn setting(name: &'static str, path: &'static [&'static str], label: &'sta
 
 use Kind::*;
 
-static SETTINGS: [Setting; 24] = [
+static SETTINGS: [Setting; 26] = [
     setting("theme", &["theme"], "Theme", Kind::Theme),
     setting("opacity", &["opacity"], "Opacity", Number(10.0, 100.0, 5.0, "%")),
     setting("blur", &["blur"], "Blur what shows through", Switch),
@@ -44,7 +45,7 @@ static SETTINGS: [Setting; 24] = [
     setting("padding", &["padding"], "Space around the text", Number(0.0, 60.0, 4.0, " px")),
     setting("cursor-blink", &["cursor_blink"], "Blinking cursor", Switch),
     setting("wallpaper", &["wallpaper", "image"], "Picture", Picture),
-    setting("wallpaper-style", &["wallpaper", "style"], "Show it as", Look),
+    setting("wallpaper-style", &["wallpaper", "style"], "Show it as", Choice(&["image", "ascii", "ascii-theme"])),
     setting("transparency", &["wallpaper", "transparency"], "Transparency", Number(0.0, 100.0, 5.0, "%")),
     setting("animations", &["animations", "enabled"], "Animations", Switch),
     setting("speed", &["animations", "speed"], "Speed", Number(0.25, 4.0, 0.25, "×")),
@@ -55,11 +56,17 @@ static SETTINGS: [Setting; 24] = [
     setting("submit", &["animations", "submit"], "Fade the command on Enter", Switch),
     setting("reveal", &["animations", "reveal"], "Fade in output", Switch),
     setting("power", &["animations", "power"], "Sparks and cursor trail", Switch),
+    setting("suggestions", &["suggestions"], "Suggest commands", Choice(&["ghost", "keycap", "off"])),
+    setting("recording", &["recording", "format"], "Record to", Choice(&["gif", "mp4"])),
     setting("scrollback", &["scrollback"], "Lines to scroll back", Number(0.0, 100_000.0, 1000.0, "")),
     setting("background", &["background"], "Keep running for a fast next start", Switch),
     setting("prewarm", &["prewarm"], "Keep a shell ready for the next tab", Switch),
     setting("notifications", &["notifications"], "Notifications", Switch),
 ];
+
+fn themes() -> impl Iterator<Item = &'static Theme> {
+    THEMES.iter().chain(packs::themes())
+}
 
 pub fn find(name: &str) -> Option<&'static Setting> {
     let name = match name {
@@ -92,9 +99,11 @@ impl Setting {
     pub fn choices(&self) -> Vec<String> {
         match self.kind {
             Switch => vec!["on".into(), "off".into()],
-            Kind::Style(styles) => styles.iter().map(|s| format!("{s:?}").to_lowercase()).collect(),
-            Look => ["image", "ascii", "ascii-theme"].map(String::from).to_vec(),
-            Kind::Theme => THEMES.iter().map(|t| t.name.to_owned()).collect(),
+            Kind::Style(styles) => {
+                styles.iter().map(|s| s.name()).chain(packs::effects().iter().map(|e| e.name.to_owned())).collect()
+            }
+            Choice(names) => names.iter().map(|n| n.to_string()).collect(),
+            Kind::Theme => themes().map(|t| t.name.to_owned()).collect(),
             _ => Vec::new(),
         }
     }
@@ -198,7 +207,9 @@ pub fn command_line(args: &[&str]) -> Option<Result<String, String>> {
             lines.collect::<Vec<_>>().join("\n")
         }));
     }
-    Some(change(find(first)?, values))
+    let setting = find(first)?;
+    packs::load();
+    Some(change(setting, values))
 }
 
 fn change(setting: &Setting, values: &[&str]) -> Result<String, String> {
@@ -301,7 +312,7 @@ impl Panel {
         };
         match self.page {
             0 => {
-                let themes = THEMES.iter().map(|t| Row::Theme(t, t.name == config.theme));
+                let themes = themes().map(|t| Row::Theme(t, t.name == config.theme));
                 named(&["opacity", "blur"]).into_iter().chain(themes).collect()
             }
             1 => {
@@ -326,7 +337,9 @@ impl Panel {
                 "power",
             ]),
             4 => {
-                let mut rows = named(&["background", "prewarm", "notifications", "scrollback"]);
+                let mut rows =
+                    named(&["background", "prewarm", "notifications", "suggestions", "recording", "scrollback"]);
+                rows.push(Row::Note("Drop a pack (.zip) here to add its themes and effects."));
                 rows.push(Row::Note("The shell to start is set in ffs.toml, see the README."));
                 rows
             }
@@ -598,7 +611,7 @@ const DEMO: [&str; 4] = ["hello world", "delete this", "Documents", "git status"
 fn chips(frame: &Frame, row: &Row, width: f32, s: f32) -> Vec<(String, Rect, bool)> {
     let Row::Setting(setting, value) = row else { return Vec::new() };
     let choices: Vec<(String, bool)> = match setting.kind {
-        Kind::Style(_) | Look => setting.choices().into_iter().map(|c| (c.clone(), c == *value)).collect(),
+        Kind::Style(_) | Choice(_) => setting.choices().into_iter().map(|c| (c.clone(), c == *value)).collect(),
         Picture => vec![
             ("off".into(), value == "off"),
             ("desktop".into(), value == "desktop"),

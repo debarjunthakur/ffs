@@ -23,11 +23,15 @@ Windows needs the MSVC toolchain with the C++ Build Tools. Build from PowerShell
 | `ffs theme nord` | change a setting, open windows follow |
 | `ffs theme` | show the choices |
 | `ffs why-slow` | find slow lines in your shell profile |
+| `ffs add <url or zip>` | install a pack |
+| `ffs packs`, `ffs remove <pack>` | list and remove packs |
 
 | keys (Cmd instead of Ctrl+Shift on macOS) | |
 |---|---|
 | Ctrl+Shift+K | command palette |
 | Ctrl+, | settings |
+| Ctrl+Space | suggest commands and files |
+| Ctrl+Shift+M | start or stop recording |
 | Ctrl+Shift+T, Ctrl+Shift+N | new tab, new window |
 | Ctrl+Tab, Ctrl+Shift+Tab | next tab, previous tab |
 | Ctrl+Shift+W | close |
@@ -57,6 +61,18 @@ starship and the like.
 
 When ffs is in the background, it notifies you when a command that ran for 10 seconds ends, and when a program asks
 for attention.
+
+### Suggestions
+
+ffs completes commands you ran before in grey; Right or End accepts. It stays out of the way when the shell does this
+itself. Ctrl+Space opens a list of commands and files.
+
+Commands are kept in `history.txt` in the data folder. Those that start with a space or contain words like `password` or
+`token` are not. bash hides the leading space from ffs.
+
+### Recording
+
+Ctrl+Shift+M records the window to a GIF in your videos folder. `ffs recording mp4` switches to MP4, which needs `ffmpeg`.
 
 ### Animations
 
@@ -88,6 +104,34 @@ style = "image"                  # or "ascii", "ascii-theme"
 transparency = 70
 ```
 
+## Packs
+
+A pack is a zip with themes and effects. Install it with `ffs add` or drop it on the settings panel.
+
+```
+pack.toml            name = "ember"; optional: about, author
+themes/ember.toml    bg, fg, dim, selection, accent = "#1a1210"; ansi = eight colors, black to white
+effects/burn.wgsl    used with `ffs typing burn`
+```
+
+An effect is one WGSL function, without loops or bindings:
+
+```wgsl
+fn effect(l: Letter) -> vec4<f32> {
+    let wobble = sin(l.at.y * 12.0 + l.seed * 6.0) * 0.3 * (1.0 - l.progress);
+    return vec4<f32>(l.color, glyph(l, l.at + vec2<f32>(wobble, 0.0)) * l.progress);
+}
+```
+
+| | |
+|---|---|
+| `l.at` | pixel position, 0 to 1 inside the glyph |
+| `l.size` | glyph size in pixels |
+| `l.progress` | 0 gone, 1 settled |
+| `l.seed` | random per letter |
+| `glyph(l, p)` | coverage of the glyph at `p` |
+| `noise(p)` | random, 0 to 1 |
+
 ## Settings
 
 Ctrl+, opens the panel. The same settings work from any shell: `ffs typing blur`, `ffs opacity 85`,
@@ -104,11 +148,16 @@ background = true
 prewarm = true
 notifications = true
 shell_integration = true
+suggestions = "ghost"   # keycap, off
 
 [font]
 family = ""             # any installed monospace font
 size = 13
 line_height = 1.7
+
+[recording]
+format = "gif"          # mp4
+folder = ""
 
 [keys]
 new-tab = "Ctrl+Alt+T"
