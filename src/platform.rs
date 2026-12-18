@@ -58,6 +58,23 @@ pub fn reduced_motion() -> bool {
     false
 }
 
+// Hiding a visible window blocks for 1s on Windows 11, minimizing it first does not.
+pub fn hide(window: &winit::window::Window) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
+            let on: i32 = 1;
+            let what = DWMWA_TRANSITIONS_FORCEDISABLED as u32;
+            // SAFETY: the window is alive and the attribute is a 4 byte BOOL.
+            unsafe { DwmSetWindowAttribute(handle.hwnd.get() as _, what, (&raw const on).cast(), 4) };
+        }
+        window.set_minimized(true);
+    }
+    window.set_visible(false);
+}
+
 pub fn blur_behind(window: &winit::window::Window, on: bool) {
     #[cfg(windows)]
     {

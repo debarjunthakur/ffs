@@ -3,8 +3,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::command::Keys;
+use crate::complete::Suggestions;
 use crate::fx::{self, Animations};
-use crate::theme::Theme;
+use crate::packs;
+use crate::record::Recording;
+use crate::theme::{THEMES, Theme};
 use crate::wallpaper::Wallpaper;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -20,6 +23,8 @@ pub struct Config {
     pub cursor_blink: bool,
     pub opacity: u8,
     pub blur: bool,
+    pub suggestions: Suggestions,
+    pub recording: Recording,
     pub animations: Animations,
     pub wallpaper: Wallpaper,
     pub font: Font,
@@ -56,6 +61,8 @@ impl Default for Config {
             cursor_blink: true,
             opacity: 100,
             blur: false,
+            suggestions: Suggestions::Ghost,
+            recording: Recording::default(),
             animations: Animations::default(),
             wallpaper: Wallpaper::default(),
             font: Font::default(),
@@ -87,6 +94,7 @@ impl Config {
     }
 
     pub fn load() -> Result<Self, String> {
+        packs::load();
         let Some(path) = Self::path() else { return Ok(Self::default()) };
         match std::fs::read_to_string(&path) {
             Ok(text) => Self::parse(&text),
@@ -123,8 +131,8 @@ impl Config {
             ("completion", moves.completion, fx::COMPLETION),
             ("history", moves.history, fx::HISTORY),
         ] {
-            if !allowed.contains(&style) {
-                let names: Vec<_> = allowed.iter().map(|s| format!("{s:?}").to_lowercase()).collect();
+            if !allowed.contains(&style) && !matches!(style, fx::Style::Pack(_)) {
+                let names: Vec<_> = allowed.iter().map(|s| s.name()).collect();
                 return Err(format!("ffs.toml: animations.{name} must be one of {}", names.join(", ")));
             }
         }
@@ -133,7 +141,9 @@ impl Config {
     }
 
     pub fn theme(&self) -> &'static Theme {
-        Theme::find(&self.theme).expect("checked by parse")
+        // The pack may have been removed since.
+        // The pack may have been removed since.
+        Theme::find(&self.theme).unwrap_or(&THEMES[0])
     }
 }
 

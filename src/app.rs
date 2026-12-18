@@ -19,20 +19,24 @@ use winit::window::{CursorIcon, ResizeDirection, UserAttentionType, Window, Wind
 
 use crate::blocks::Row;
 use crate::command::{self, Command};
+use crate::complete::{self, Item, Suggestions, Typed};
 use crate::config::Config;
 use crate::font::{Cell, Fonts};
 use crate::fx::{Effects, Pressed};
 use crate::gpu::{Frame, Gpu, Layers, Rect};
+use crate::history::History;
+use crate::record::{self, Recorder};
 use crate::resident::Request;
 use crate::session::{GridSize, Session, ShellEvent};
 use crate::settings::{self, Kind, Panel, Row as SettingRow};
 use crate::ui::{self, Action};
 use crate::warm::{self, Spare};
-use crate::{UserEvent, blocks, draw, keys, platform, trace, tray};
+use crate::{UserEvent, blocks, draw, keys, packs, platform, trace, tray};
 
 const LONG: Duration = Duration::from_secs(10);
 const FRAME: Duration = Duration::from_millis(8);
 const BLINK: Duration = Duration::from_millis(500);
+const PULSE: Duration = Duration::from_millis(1200);
 const BLINK_FOR: Duration = Duration::from_secs(15);
 
 pub struct App {
@@ -44,6 +48,10 @@ pub struct App {
     windows: HashMap<WindowId, Win>,
     next_session: u64,
     notice: Option<String>,
+    news: Option<String>,
+    history: Option<History>,
+    recorder: Option<Recorder>,
+    saving: Vec<std::thread::JoinHandle<()>>,
     clipboard: Option<arboard::Clipboard>,
     first_dir: Option<PathBuf>,
     resident: bool,
@@ -68,10 +76,19 @@ struct Pane {
     alert: bool,
     messaged: Option<Instant>,
     fx: Effects,
+    typed: Option<Typed>,
+    ghost: Option<(String, Instant)>,
+    shell_suggests: bool,
 }
 
 struct Palette {
     query: String,
+    selected: usize,
+}
+
+struct Suggest {
+    typed: String,
+    items: Vec<Item>,
     selected: usize,
 }
 
@@ -91,6 +108,7 @@ struct Win {
     mods: ModifiersState,
     preedit: String,
     palette: Option<Palette>,
+    suggest: Option<Suggest>,
     panel: Option<Panel>,
     mouse: PhysicalPosition<f64>,
     mouse_inside: bool,
@@ -173,6 +191,7 @@ impl Win {
 
     fn select_tab(&mut self, i: usize) {
         self.active = i;
+        self.suggest = None;
         self.preedit.clear();
         self.seen();
     }
@@ -181,6 +200,7 @@ impl Win {
         if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| i < t.panes.len()) {
             tab.focus = i;
         }
+        self.suggest = None;
         self.preedit.clear();
         self.seen();
     }
@@ -273,14 +293,24 @@ impl Win {
         Ok(())
     }
 
-    fn render(&mut self, gpu: &mut Gpu, fonts: &mut Fonts, config: &Config, notice: Option<&str>) {
+    fn render(
+        &mut self,
+        gpu: &mut Gpu,
+        fonts: &mut Fonts,
+        config: &Config,
+        notice: Option<(&str, bool)>,
+        history: Option<&History>,
+        recorder: &mut Option<Recorder>,
+    ) {
+        let mut recorder = recorder.as_mut().filter(|r| r.window == self.window.id());
+        let recording = recorder.as_ref().map(|r| r.started.elapsed());
         if self.hidden || self.size.width == 0 || self.size.height == 0 || self.surface.is_none() {
             return;
         }
-        let mut layers = self.layers(gpu, fonts, config, notice);
+        let mut layers = self.layers(gpu, fonts, config, notice, history, recording);
         if gpu.full {
             gpu.clear_glyphs();
-            layers = self.layers(gpu, fonts, config, notice);
+            layers = self.layers(gpu, fonts, config, notice, history, recording);
         }
 
         let Some((surface, surface_config)) = &mut self.surface else { return };
@@ -315,46 +345,21 @@ impl Win {
 
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            let (base, all) = (layers.base as u32, layers.quads.len() as u32);
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.set_bind_group(0, &gpu.atlas_group, &[]);
-            pass.set_pipeline(&gpu.base_pipeline);
-            pass.draw(0..4, 0..base);
-            pass.set_pipeline(&gpu.pipeline);
-            let mut next = base;
-            if let Some((picture, _)) = gpu.wallpaper.as_ref().filter(|_| layers.picture) {
-                pass.set_bind_group(0, picture, &[]);
-                pass.draw(0..4, next..next + 1);
-                pass.set_bind_group(0, &gpu.atlas_group, &[]);
-                next += 1;
-            }
-            pass.draw(0..4, next..all);
-        }
-        self.vertices = Some(vertices);
+        gpu.draw(&mut encoder, &view, &vertices, &layers, layers.quads.len());
         gpu.queue.submit(Some(encoder.finish()));
         self.window.pre_present_notify();
         gpu.queue.present(frame);
+        if let Some(recorder) = &mut recorder {
+            recorder.capture(gpu, &layers, &vertices);
+        }
+        self.vertices = Some(vertices);
 
         let animating = self.tab().is_some_and(|t| t.panes[t.visible()].iter().any(|p| p.fx.active()));
         let animating = animating || (self.focused && self.panel.as_ref().is_some_and(|p| p.animating(config)));
-        self.next_frame = animating.then(|| Instant::now() + FRAME);
+        let pulsing = config.suggestions == Suggestions::Keycap
+            && self.pane().and_then(|p| p.ghost.as_ref()).is_some_and(|g| g.1.elapsed() < PULSE);
+        let wait = if animating || pulsing { Some(FRAME) } else { recorder.map(|_| record::FRAME) };
+        self.next_frame = wait.map(|wait| Instant::now() + wait);
 
         trace("frame");
         if !self.drawn {
@@ -366,7 +371,15 @@ impl Win {
         }
     }
 
-    fn layers(&mut self, gpu: &mut Gpu, fonts: &mut Fonts, config: &Config, notice: Option<&str>) -> Layers {
+    fn layers(
+        &mut self,
+        gpu: &mut Gpu,
+        fonts: &mut Fonts,
+        config: &Config,
+        notice: Option<(&str, bool)>,
+        history: Option<&History>,
+        recording: Option<Duration>,
+    ) -> Layers {
         let (theme, colors) = (config.theme(), config.theme().ui());
         let size = (self.size.width as f32, self.size.height as f32);
         let scale = self.scale();
@@ -393,14 +406,15 @@ impl Win {
                     .map(|(icon, name, keys, _)| (icon, name, keys))
                     .collect(),
             }),
-            notice: notice.map(str::to_owned),
+            notice: notice.map(|(text, bad)| (text.to_owned(), bad)),
         };
 
         let mut frame = Frame::new(gpu, fonts, self.cell, self.px, size);
-        frame.opacity = config.opacity as f32 / 100.0;
+        frame.opacity = if recording.is_some() { 1.0 } else { config.opacity as f32 / 100.0 };
         let (top, bottom) = ((ui::HEADER * scale).round(), (ui::STATUS * scale).round());
         frame.picture([0.0, top, size.0, size.1 - top - bottom], 1.0 - config.wallpaper.transparency as f32 / 100.0);
         let animate = config.animations.on();
+        let mut anchor = None;
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             let active = i == self.active;
             let dot = if tab.panes.iter().any(|p| p.alert) {
@@ -439,6 +453,42 @@ impl Win {
                     scale,
                 };
                 draw::terminal(&mut frame, &drawing, theme, &colors);
+                let typed = if focused { complete::typed(&term, &blocks) } else { None };
+                pane.shell_suggests |= typed.as_ref().is_some_and(|t| t.suggested);
+                if typed != pane.typed {
+                    let on = config.suggestions != Suggestions::Off && !pane.shell_suggests;
+                    let rest = typed.as_ref().filter(|t| on && t.room > 1).and_then(|t| {
+                        let command = history?.suggest(&t.text, pane.session.folder.as_deref())?;
+                        Some(command[t.text.len()..].to_owned())
+                    });
+                    pane.ghost = rest.map(|rest| (rest, Instant::now()));
+                    pane.typed = typed;
+                }
+                if let (Some((rest, since)), Some(typed), None) = (&pane.ghost, &pane.typed, &self.suggest) {
+                    let pulse = (since.elapsed().as_secs_f32() / PULSE.as_secs_f32()).min(1.0);
+                    let key = (config.suggestions == Suggestions::Keycap)
+                        .then(|| (pulse * std::f32::consts::PI * 3.0).sin().abs() * (1.0 - pulse));
+                    draw::suggestion(&mut frame, &drawing, rest, typed.room, key, theme);
+                }
+                if focused {
+                    let cursor = term.grid().cursor.point;
+                    let row = pane.rows.iter().position(|r| r.line == cursor.line).unwrap_or(0);
+                    let at = (cursor.column.0 as f32 * self.cell.w, row as f32 * self.cell.h);
+                    anchor = Some((pane.at.0 + at.0, pane.at.1 + at.1));
+                    if let Some(open) = &mut self.suggest {
+                        match &pane.typed {
+                            Some(typed) if typed.text == open.typed => {}
+                            Some(typed) => {
+                                (open.typed, open.selected) = (typed.text.clone(), 0);
+                                open.items = history.map_or(Vec::new(), |h| suggestions(&pane.session, &typed.text, h));
+                            }
+                            None => open.items.clear(),
+                        }
+                        if open.items.is_empty() {
+                            self.suggest = None;
+                        }
+                    }
+                }
                 view.panes.push(ui::PaneHead {
                     index: j,
                     area: pane.area,
@@ -479,6 +529,13 @@ impl Win {
         if let Some(panel) = self.panel.as_mut().filter(|_| self.palette.is_none()) {
             panel.draw(&mut frame, config, scale, view.mouse, &mut hits);
         }
+        if let (Some(open), Some(at), None) = (&self.suggest, anchor, &self.palette) {
+            ui::suggestions(&mut frame, at, &open.items, open.selected, theme, scale, view.mouse, &mut hits);
+        }
+        if let Some(time) = recording {
+            frame.only_on_screen();
+            ui::recording(&mut frame, time, &command::chord_of("record", &config.keys), theme, scale);
+        }
         self.hits = hits;
         frame.finish()
     }
@@ -507,6 +564,10 @@ impl App {
             windows: HashMap::new(),
             next_session: 0,
             notice: config_error.or(font_error),
+            news: None,
+            history: None,
+            recorder: None,
+            saving: Vec::new(),
             clipboard: None,
             first_dir: Some(first_dir),
             resident,
@@ -580,6 +641,7 @@ impl App {
             mods: ModifiersState::empty(),
             preedit: String::new(),
             palette: None,
+            suggest: None,
             panel: None,
             mouse: PhysicalPosition::new(-1.0, -1.0),
             mouse_inside: false,
@@ -612,7 +674,8 @@ impl App {
     fn show(&mut self, id: WindowId) {
         let (Some(gpu), Some(win)) = (&mut self.gpu, self.windows.get_mut(&id)) else { return };
         if !win.drawn {
-            win.render(gpu, &mut self.fonts, &self.config, self.notice.as_deref());
+            let notice = notice(&self.notice, &self.news);
+            win.render(gpu, &mut self.fonts, &self.config, notice, self.history.as_ref(), &mut self.recorder);
             win.window.set_visible(true);
             win.window.focus_window();
         }
@@ -638,6 +701,9 @@ impl App {
                 alert: false,
                 messaged: None,
                 fx: Effects::default(),
+                typed: None,
+                ghost: None,
+                shell_suggests: false,
             }),
             Err(e) => {
                 self.notice = Some(e);
@@ -647,13 +713,7 @@ impl App {
         }
     }
 
-    fn take_spare(
-        &mut self,
-        dir: &Path,
-        env: &HashMap<String, String>,
-        grid: GridSize,
-        cell: Cell,
-    ) -> Option<Session> {
+    fn take_spare(&mut self, dir: &Path, env: &HashMap<String, String>, grid: GridSize, cell: Cell) -> Option<Session> {
         if !self.spare.as_ref()?.is_current(env) {
             self.spare = None;
             return None;
@@ -741,7 +801,12 @@ impl App {
     }
 
     fn close_window(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
-        self.windows.remove(&id);
+        if self.recorder.as_ref().is_some_and(|r| r.window == id) {
+            self.stop_recording();
+        }
+        if let Some(win) = self.windows.remove(&id) {
+            platform::hide(&win.window);
+        }
         if self.windows.is_empty() && !(self.resident && self.config.background) {
             event_loop.exit();
         }
@@ -797,6 +862,7 @@ impl App {
             self.spare = None;
         }
         self.update_tray();
+        self.load_effects();
         let picture = |c: &Config| (c.wallpaper.image.clone(), c.wallpaper.style, c.theme.clone());
         if picture(&old) != picture(&self.config) {
             self.load_wallpaper();
@@ -811,9 +877,20 @@ impl App {
                 panel.restart_demos();
             }
             win.layout(&self.config, &self.fonts);
-            win.tabs.iter().flat_map(|t| &t.panes).for_each(|p| p.session.configure(&self.config));
+            for pane in win.tabs.iter_mut().flat_map(|t| &mut t.panes) {
+                pane.session.configure(&self.config);
+                (pane.typed, pane.ghost) = (None, None);
+            }
         }
         self.redraw_all();
+    }
+
+    fn load_effects(&mut self) {
+        let moves = &self.config.animations;
+        let wanted = [moves.typing, moves.backspace, moves.completion, moves.history];
+        if let Some(Err(e)) = self.gpu.as_mut().map(|gpu| gpu.load_effects(&wanted)) {
+            self.notice = Some(e);
+        }
     }
 
     fn update_tray(&mut self) {
@@ -838,16 +915,17 @@ impl App {
                 (self.config_broken, self.notice) = (false, None);
                 self.apply(config);
             }
-            Err(e) => self.say(&e.replace('\n', " ")),
+            Err(e) => self.complain(&e.replace('\n', " ")),
         }
     }
 
     fn lose_gpu(&mut self, event_loop: &ActiveEventLoop) {
+        self.gpu = None;
+        self.stop_recording();
         for win in self.windows.values_mut() {
             win.surface = None;
             win.vertices = None;
         }
-        self.gpu = None;
         self.start_gpu(event_loop);
     }
 
@@ -856,6 +934,11 @@ impl App {
     }
 
     fn say(&mut self, text: &str) {
+        (self.notice, self.news) = (None, Some(text.into()));
+        self.redraw_all();
+    }
+
+    fn complain(&mut self, text: &str) {
         self.notice = Some(text.into());
         self.redraw_all();
     }
@@ -869,7 +952,7 @@ impl App {
 
     fn copy(&mut self, text: String) {
         if let Some(Err(e)) = self.clipboard().map(|c| c.set_text(text)) {
-            self.say(&format!("Could not copy: {e}"));
+            self.complain(&format!("Could not copy: {e}"));
         }
     }
 
@@ -915,8 +998,11 @@ impl App {
             }
             Command::Settings => {
                 win.panel = if win.panel.is_some() { None } else { Some(Panel::new()) };
+                packs::load();
                 win.window.request_redraw();
             }
+            Command::Suggest => self.suggest(id),
+            Command::Record => self.record(id),
             Command::Copy => {
                 let text = win.pane().and_then(|p| p.session.term.lock().selection_to_string());
                 if let Some(text) = text.filter(|t| !t.is_empty()) {
@@ -947,6 +1033,91 @@ impl App {
             }
             Command::CopyOutput | Command::Rerun | Command::Collapse => self.use_block(id, command),
         }
+    }
+
+    fn suggest(&mut self, id: WindowId) {
+        let (Some(win), Some(history)) = (self.windows.get_mut(&id), &self.history) else { return };
+        win.window.request_redraw();
+        if win.suggest.take().is_some() {
+            return;
+        }
+        let Some(pane) = win.pane() else { return };
+        let typed = complete::typed(&pane.session.term.lock(), &pane.session.blocks());
+        let items = typed.as_ref().map_or(Vec::new(), |t| suggestions(&pane.session, &t.text, history));
+        match typed {
+            Some(typed) if !items.is_empty() => win.suggest = Some(Suggest { typed: typed.text, items, selected: 0 }),
+            Some(_) => self.say("Nothing to suggest here."),
+            None => self.say("Suggestions work at a prompt."),
+        }
+    }
+
+    fn take_suggestion(&mut self, id: WindowId, i: usize) {
+        let Some(win) = self.windows.get_mut(&id) else { return };
+        let Some(open) = win.suggest.take() else { return };
+        win.window.request_redraw();
+        let Some(pane) = win.pane_mut() else { return };
+        let typed = complete::typed(&pane.session.term.lock(), &pane.session.blocks());
+        if let Some(item) = open.items.get(i).filter(|_| typed.is_some_and(|t| t.text == open.typed)) {
+            pane.fx.press(Pressed::Tab, &self.config.animations);
+            pane.session.write(item.keys());
+        }
+    }
+
+    fn suggestion_key(&mut self, id: WindowId, key: &Key) -> bool {
+        let Some(win) = self.windows.get_mut(&id).filter(|w| w.mods.is_empty()) else { return false };
+        let Key::Named(key) = key else { return false };
+        if let Some(open) = &mut win.suggest {
+            let n = open.items.len().max(1);
+            match key {
+                NamedKey::Escape => win.suggest = None,
+                NamedKey::ArrowDown => open.selected = (open.selected + 1) % n,
+                NamedKey::ArrowUp => open.selected = (open.selected + n - 1) % n,
+                NamedKey::Enter | NamedKey::Tab => {
+                    let i = open.selected;
+                    self.take_suggestion(id, i);
+                    return true;
+                }
+                _ => return false,
+            }
+            win.window.request_redraw();
+            return true;
+        }
+        if !matches!(key, NamedKey::ArrowRight | NamedKey::End) {
+            return false;
+        }
+        let Some(pane) = win.pane_mut() else { return false };
+        let Some((rest, _)) = &pane.ghost else { return false };
+        if complete::typed(&pane.session.term.lock(), &pane.session.blocks()) != pane.typed {
+            return false;
+        }
+        pane.session.write(rest.clone().into_bytes());
+        pane.fx.press(Pressed::Other, &self.config.animations);
+        true
+    }
+
+    fn record(&mut self, id: WindowId) {
+        if self.recorder.is_some() {
+            return self.stop_recording();
+        }
+        let (Some(win), Some(gpu)) = (self.windows.get(&id), &self.gpu) else { return };
+        match Recorder::start(gpu, id, (win.size.width, win.size.height), &self.config.recording) {
+            Ok(recorder) => {
+                (self.recorder, self.notice, self.news) = (Some(recorder), None, None);
+                self.redraw_all();
+            }
+            Err(e) => self.complain(&e),
+        }
+    }
+
+    fn stop_recording(&mut self) {
+        let Some(recorder) = self.recorder.take() else { return };
+        let (worker, proxy) = (recorder.stop(self.gpu.as_deref()), self.proxy.clone());
+        self.saving.retain(|thread| !thread.is_finished());
+        self.saving.push(std::thread::spawn(move || {
+            let done = worker.join().unwrap_or_else(|_| Err("The recording failed.".into()));
+            let _ = proxy.send_event(UserEvent::Recorded(done));
+        }));
+        self.say("Saving the recording...");
     }
 
     fn use_block(&mut self, id: WindowId, command: Command) {
@@ -1007,6 +1178,7 @@ impl App {
                 }
             }
             Action::Entry(i) => self.choose(event_loop, id, i),
+            Action::Suggestion(i) => self.take_suggestion(id, i),
             Action::Dismiss => {
                 win.palette = None;
                 win.window.request_redraw();
@@ -1202,9 +1374,14 @@ impl App {
         if panel.is_some_and(|p| p.capturing.is_some() || shortcut.is_none()) {
             return self.panel_key(id, &event);
         }
-        if let Some(command) = shortcut {
+        let at_prompt = win.pane().is_some_and(|p| p.session.blocks().at_prompt());
+        if let Some(command) = shortcut.filter(|c| at_prompt || !matches!(c, Command::Suggest)) {
             return self.run(event_loop, id, command);
         }
+        if self.suggestion_key(id, &event.logical_key) {
+            return;
+        }
+        let Some(win) = self.windows.get_mut(&id) else { return };
         let Some(pane) = win.pane_mut() else { return };
         let mut term = pane.session.term.lock();
         let Some(bytes) = keys::encode(&event.logical_key, event.text.as_deref(), mods, *term.mode()) else { return };
@@ -1215,7 +1392,7 @@ impl App {
         pane.fx.press(pressed(&event.logical_key, mods), &self.config.animations);
         pane.session.write(bytes);
         win.key_at = Some(Instant::now());
-        if self.notice.take().is_some() {
+        if self.notice.take().is_some() | self.news.take().is_some() {
             self.redraw_all();
         }
     }
@@ -1494,11 +1671,17 @@ impl App {
                 (pane.session.folder, pane.session.branch) = (Some(folder), branch);
                 win.seen();
                 trace("prompt");
+                if self.history.is_none() {
+                    self.history = Some(History::load(Config::data_dir().map(|d| d.join("history.txt"))));
+                }
                 let (grid, cell) = (win.place(&self.config, 0, 1).2, win.cell);
                 self.warm_up(grid, cell);
             }
             ShellEvent::Done { command, took, failed } => {
                 pane.session.took = Some(took);
+                if let Some(history) = &mut self.history {
+                    history.add(pane.session.folder.as_deref(), &command);
+                }
                 win.window.request_redraw();
                 if took >= LONG {
                     let how = if failed { "failed" } else { "finished" };
@@ -1526,6 +1709,15 @@ impl App {
         }
         win.window.request_redraw();
     }
+}
+
+fn notice<'a>(wrong: &'a Option<String>, news: &'a Option<String>) -> Option<(&'a str, bool)> {
+    wrong.as_deref().map(|text| (text, true)).or(news.as_deref().map(|text| (text, false)))
+}
+
+fn suggestions(session: &Session, typed: &str, history: &History) -> Vec<Item> {
+    let slash = if matches!(session.shell.as_str(), "bash" | "zsh" | "fish") { '/' } else { std::path::MAIN_SEPARATOR };
+    complete::items(typed, session.folder.as_deref(), history, slash)
 }
 
 fn pressed(key: &Key, mods: ModifiersState) -> Pressed {
@@ -1574,6 +1766,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.saving.drain(..).for_each(|thread| drop(thread.join()));
+    }
+
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         if matches!(cause, StartCause::ResumeTimeReached { .. }) {
             let due = |w: &&Win| w.focused || w.next_frame.is_some_and(|at| at <= Instant::now());
@@ -1601,6 +1797,7 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
                 self.gpu = Some(gpu);
+                self.load_effects();
                 let ids: Vec<WindowId> = self.windows.keys().copied().collect();
                 ids.into_iter().for_each(|id| self.show(id));
                 self.load_wallpaper();
@@ -1634,11 +1831,14 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw_all();
             }
             UserEvent::Wallpaper(..) => {}
+            UserEvent::Recorded(Ok(path)) => self.say(&format!("Saved {}", path.display())),
+            UserEvent::Recorded(Err(e)) => self.complain(&e),
             UserEvent::Picture(path) => self.set("wallpaper", &path.to_string_lossy(), true),
             UserEvent::Request(Request::Open(dir)) => self.open_window(event_loop, &dir, platform::current_env()),
             UserEvent::Request(Request::Quit) => {
                 (self.spare, self.tray) = (None, None);
-                self.windows.clear();
+                self.stop_recording();
+                self.windows.drain().for_each(|(_, win)| platform::hide(&win.window));
                 event_loop.exit();
             }
         }
@@ -1658,6 +1858,9 @@ impl ApplicationHandler<UserEvent> for App {
                     surface.configure(&gpu.device, config);
                 }
                 win.layout(&self.config, &self.fonts);
+                if self.recorder.as_ref().is_some_and(|r| r.window == id && !r.fits((size.width, size.height))) {
+                    self.stop_recording();
+                }
             }
             WindowEvent::ScaleFactorChanged { .. } => win.layout(&self.config, &self.fonts),
             WindowEvent::Occluded(hidden) => {
@@ -1666,7 +1869,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::RedrawRequested => {
                 let Some(gpu) = &mut self.gpu else { return };
-                win.render(gpu, &mut self.fonts, &self.config, self.notice.as_deref());
+                let notice = notice(&self.notice, &self.news);
+                win.render(gpu, &mut self.fonts, &self.config, notice, self.history.as_ref(), &mut self.recorder);
                 if let Some(at) = win.key_at.take() {
                     trace(&format!("key to frame {:.2} ms, at", at.elapsed().as_secs_f64() * 1e3));
                 }
@@ -1718,6 +1922,12 @@ impl ApplicationHandler<UserEvent> for App {
                 self.mouse_button(event_loop, id, button, state == ElementState::Pressed);
             }
             WindowEvent::MouseWheel { delta, .. } => self.wheel(id, delta),
+            WindowEvent::DroppedFile(path) if win.panel.is_some() && path.extension().is_some_and(|e| e == "zip") => {
+                match packs::add(&path.to_string_lossy()) {
+                    Ok(added) => self.say(added.lines().next().unwrap_or_default()),
+                    Err(e) => self.complain(&e),
+                }
+            }
             WindowEvent::DroppedFile(path) => {
                 let path = path.to_string_lossy();
                 let text = if path.contains(' ') { format!("\"{path}\" ") } else { format!("{path} ") };

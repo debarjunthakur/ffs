@@ -164,6 +164,39 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
     }
 }
 
+pub fn suggestion<T: EventListener>(
+    frame: &mut Frame,
+    pane: &Pane<T>,
+    text: &str,
+    room: usize,
+    key: Option<f32>,
+    theme: &Theme,
+) {
+    let cursor = pane.term.renderable_content().cursor;
+    let Some(row) = pane.rows.iter().position(|r| r.line == cursor.point.line) else { return };
+    let cell = frame.cell;
+    let (x, y) = (pane.at.0 + cursor.point.column.0 as f32 * cell.w, pane.at.1 + row as f32 * cell.h);
+    let grey = crate::theme::mix(theme.bg, theme.fg, 0.5);
+    let solid = pane.focused && pane.cursor_on && cursor.shape == CursorShape::Block;
+    let mut at = 0;
+    for (i, c) in text.chars().enumerate() {
+        let span = wide(c) as usize;
+        if at + span >= room {
+            break;
+        }
+        let color = if i == 0 && solid { theme.bg } else { grey };
+        frame.char(c, x + at as f32 * cell.w, y, color, PLAIN, span as u32);
+        at += span;
+    }
+    if let Some(strength) = key.filter(|_| at + 5 < room) {
+        let (s, ui) = (pane.scale, theme.ui());
+        let rect = [x + (at as f32 + 1.0) * cell.w, y + cell.h / 2.0 - 9.0 * s, 26.0 * s, 18.0 * s];
+        frame.fill(rect, 5.0 * s, crate::theme::mix(ui.raised, theme.accent, strength));
+        let color = crate::theme::mix(ui.muted, ui.on_accent, strength);
+        frame.label("→", (rect[0] + 7.0 * s, y + cell.h / 2.0), UiFont::Medium, 12.0 * s, color, f32::MAX);
+    }
+}
+
 fn look(item: &Cell, colors: &Colors, default_bg: Rgb, theme: &Theme) -> (Rgb, Rgb, Variant) {
     let flags = item.flags;
     let mut variant = Variant { bold: flags.contains(Flags::BOLD), italic: flags.contains(Flags::ITALIC) };

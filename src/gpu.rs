@@ -5,9 +5,14 @@ use swash::scale::image::{Content, Image};
 
 use crate::font::{Cell, Fonts, UiFont, Variant};
 use crate::fx::{self, Motion, Shown};
+use crate::packs;
 use crate::theme::{Rgb, mix};
 
 const ATLAS: u32 = 2048;
+const PACK: u32 = 16;
+
+// Supported by every DX12, Metal and desktop Vulkan surface.
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -33,18 +38,8 @@ struct Glyph {
 
 #[derive(PartialEq, Eq, Hash)]
 enum GlyphKey {
-    Text {
-        c: char,
-        variant: Variant,
-        px: u32,
-        cell: (u32, u32),
-        span: u32,
-    },
-    Ui {
-        c: char,
-        font: UiFont,
-        px: u32,
-    },
+    Text { c: char, variant: Variant, px: u32, cell: (u32, u32), span: u32 },
+    Ui { c: char, font: UiFont, px: u32 },
 }
 
 pub struct Gpu {
@@ -53,9 +48,11 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub format: wgpu::TextureFormat,
-    pub pipeline: wgpu::RenderPipeline,
-    pub base_pipeline: wgpu::RenderPipeline,
-    pub atlas_group: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
+    base_pipeline: wgpu::RenderPipeline,
+    effects: Vec<(&'static packs::Effect, wgpu::RenderPipeline)>,
+    pipeline_layout: wgpu::PipelineLayout,
+    atlas_group: wgpu::BindGroup,
     pub wallpaper: Option<(wgpu::BindGroup, (f32, f32))>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -90,9 +87,10 @@ impl Gpu {
         });
         crate::trace("device");
 
-        // Supported by every DX12, Metal and desktop Vulkan surface.
-        let format = wgpu::TextureFormat::Bgra8Unorm;
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ffs"),
+            source: wgpu::ShaderSource::Wgsl(packs::SHADER.into()),
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -119,39 +117,9 @@ impl Gpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let create = |entry, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("quads"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Quad>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm8x4, 3 => Uint32, 4 => Float32x4],
-                })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-        };
-        let pipeline = create("fragment", Some(wgpu::BlendState::ALPHA_BLENDING));
-        let base_pipeline = create("base", None);
+        let main_pipeline =
+            pipeline(&device, &pipeline_layout, &shader, "fragment", Some(wgpu::BlendState::ALPHA_BLENDING));
+        let base_pipeline = pipeline(&device, &pipeline_layout, &shader, "base", None);
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("glyphs"),
             size: wgpu::Extent3d { width: ATLAS, height: ATLAS, depth_or_array_layers: 1 },
@@ -174,9 +142,11 @@ impl Gpu {
             adapter,
             device,
             queue,
-            format,
-            pipeline,
+            format: FORMAT,
+            pipeline: main_pipeline,
             base_pipeline,
+            effects: Vec::new(),
+            pipeline_layout,
             wallpaper: None,
             layout,
             sampler,
@@ -187,6 +157,84 @@ impl Gpu {
             row: 0,
             full: false,
         })
+    }
+
+    pub fn load_effects(&mut self, wanted: &[fx::Style]) -> Result<(), String> {
+        let wanted =
+            wanted.iter().filter_map(|s| if let fx::Style::Pack(name) = s { packs::effect(name) } else { None });
+        let mut effects: Vec<(&'static packs::Effect, wgpu::RenderPipeline)> = Vec::new();
+        let mut trouble = Ok(());
+        for effect in wanted {
+            if effects.iter().any(|(e, _)| std::ptr::eq(*e, effect)) {
+                continue;
+            }
+            if let Some(i) = self.effects.iter().position(|(e, _)| std::ptr::eq(*e, effect)) {
+                effects.push(self.effects.swap_remove(i));
+                continue;
+            }
+            if let Err(e) = packs::check_effect(effect.source) {
+                trouble = Err(format!("The effect {} does not work: {e}", effect.name));
+                continue;
+            }
+            let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(effect.name),
+                source: wgpu::ShaderSource::Wgsl(format!("{}{}{}", packs::SHADER, packs::ENTRY, effect.source).into()),
+            });
+            let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+            let pipeline = pipeline(&self.device, &self.pipeline_layout, &shader, "custom", blend);
+            match pollster::block_on(scope.pop()) {
+                None => effects.push((effect, pipeline)),
+                Some(e) => trouble = Err(format!("The effect {} does not work: {e}", effect.name)),
+            }
+        }
+        self.effects = effects;
+        trouble
+    }
+
+    pub fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        vertices: &wgpu::Buffer,
+        layers: &Layers,
+        count: usize,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_bind_group(0, &self.atlas_group, &[]);
+        pass.set_pipeline(&self.base_pipeline);
+        pass.draw(0..4, 0..layers.base as u32);
+        pass.set_pipeline(&self.pipeline);
+        let mut next = layers.base;
+        if let Some((picture, _)) = self.wallpaper.as_ref().filter(|_| layers.picture) {
+            pass.set_bind_group(0, picture, &[]);
+            pass.draw(0..4, next as u32..next as u32 + 1);
+            pass.set_bind_group(0, &self.atlas_group, &[]);
+            next += 1;
+        }
+        let pack = |quad: &Quad| (quad.kind & 0xff == PACK).then_some((quad.kind >> 16) as usize);
+        for run in layers.quads[next..count].chunk_by(|a, b| pack(a) == pack(b)) {
+            let effect = pack(&run[0]).and_then(|i| self.effects.get(i));
+            pass.set_pipeline(effect.map_or(&self.pipeline, |e| &e.1));
+            pass.draw(0..4, next as u32..(next + run.len()) as u32);
+            next += run.len();
+        }
     }
 
     pub fn set_wallpaper(&mut self, picture: Option<image::RgbaImage>) {
@@ -282,6 +330,42 @@ impl Gpu {
     }
 }
 
+fn pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("quads"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<Quad>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x4, 1 => Float32x4, 2 => Unorm8x4, 3 => Uint32, 4 => Float32x4
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -312,18 +396,20 @@ pub struct Frame<'a> {
     picture: Option<Quad>,
     under: Vec<Quad>,
     over: Vec<Quad>,
+    recorded: Option<usize>,
 }
 
 pub struct Layers {
     pub quads: Vec<Quad>,
     pub base: usize,
     pub picture: bool,
+    pub private: usize,
 }
 
 impl<'a> Frame<'a> {
     pub fn new(gpu: &'a mut Gpu, fonts: &'a mut Fonts, cell: Cell, px: f32, size: (f32, f32)) -> Self {
         let (base, under, over) = Default::default();
-        Self { gpu, fonts, cell, px, size, opacity: 1.0, base, picture: None, under, over }
+        Self { gpu, fonts, cell, px, size, opacity: 1.0, base, picture: None, under, over, recorded: None }
     }
 
     fn quad(&self, [x, y, w, h]: Rect, uv: [f32; 4], color: Rgb, kind: u32) -> Quad {
@@ -336,6 +422,10 @@ impl<'a> Frame<'a> {
             kind,
             shape: [w, h, 0.0, 0.0],
         }
+    }
+
+    pub fn only_on_screen(&mut self) {
+        self.recorded = Some(self.over.len());
     }
 
     pub fn base(&mut self, rect: Rect, color: Rgb) {
@@ -452,6 +542,18 @@ impl<'a> Frame<'a> {
         if let Some(dust) = motion.dust {
             return self.dust(&g, (left, top), color, dust, scale);
         }
+        if let Some((name, progress)) = motion.pack {
+            let effect = self.gpu.effects.iter().position(|(e, _)| e.name == name);
+            let Some(effect) = effect.filter(|_| g.kind == 1) else {
+                let faded = Motion { pack: None, alpha: progress, ..*motion };
+                return self.moved(shown, (x, y), &faded, accent, scale);
+            };
+            let spread = (self.cell.h * 0.75).clamp(1.0, 255.0).round();
+            let rect = [left - spread, top - spread, g.w + 2.0 * spread, g.h + 2.0 * spread];
+            let mut quad = self.quad(rect, g.uv, color, PACK | (spread as u32) << 8 | (effect as u32) << 16);
+            quad.shape = [g.w, g.h, progress, fx::hash(x, y)];
+            return self.over.push(quad);
+        }
         let (w, h) = (g.w * motion.scale, g.h * motion.scale);
         let center = (x + self.cell.w * span as f32 / 2.0, y + self.cell.h / 2.0);
         let left = center.0 + (left - center.0) * motion.scale + motion.dx * self.cell.w;
@@ -508,8 +610,9 @@ impl<'a> Frame<'a> {
         let (base, picture) = (self.base.len(), self.picture.is_some());
         self.base.extend(self.picture);
         self.base.append(&mut self.under);
+        let hidden = self.recorded.map_or(0, |n| self.over.len() - n);
         self.base.append(&mut self.over);
-        Layers { quads: self.base, base, picture }
+        Layers { private: self.base.len() - hidden, quads: self.base, base, picture }
     }
 }
 

@@ -4,15 +4,19 @@ mod app;
 mod blocks;
 mod boxdraw;
 mod command;
+mod complete;
 mod config;
 mod draw;
 mod font;
 mod fx;
 mod gpu;
+mod history;
 mod keys;
 mod marks;
+mod packs;
 mod platform;
 mod pty;
+mod record;
 mod resident;
 mod session;
 mod settings;
@@ -39,6 +43,7 @@ pub enum UserEvent {
     GpuLost,
     ConfigChanged,
     Wallpaper(wallpaper::Wallpaper, Result<image::RgbaImage, String>),
+    Recorded(Result<PathBuf, String>),
     Picture(PathBuf),
     Request(resident::Request),
 }
@@ -63,6 +68,10 @@ const HELP: &str = "ffs, a fast, animated terminal
   ffs theme                  what there is to choose from
   ffs wallpaper desktop ascii 60
   ffs typing blur
+
+  ffs add <address or zip>   add a pack of themes and effects
+  ffs packs                  the packs you have
+  ffs remove <pack>
 
   ffs why-slow               what makes your shell start slowly
 
@@ -89,6 +98,15 @@ fn main() -> ExitCode {
             let done = why::report();
             return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
         }
+        ["add", from] => {
+            let done = packs::add(from);
+            return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
+        }
+        ["remove", name] => {
+            let done = packs::remove(name);
+            return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
+        }
+        ["packs"] => return say(&packs::list(), true),
         ["quit"] => {
             let stopped = resident::send(&resident::Request::Quit);
             return say(if stopped { "ffs stopped." } else { "ffs is not running." }, true);

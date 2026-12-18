@@ -96,7 +96,7 @@ impl Theme {
     }
 
     pub fn find(name: &str) -> Option<&'static Theme> {
-        THEMES.iter().find(|t| t.name == name)
+        THEMES.iter().find(|t| t.name == name).or_else(|| crate::packs::themes().into_iter().find(|t| t.name == name))
     }
 
     pub fn indexed(&self, i: u8) -> Rgb {

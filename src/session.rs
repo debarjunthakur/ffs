@@ -20,15 +20,8 @@ use crate::shell::{self, Launch};
 
 #[derive(Debug)]
 pub enum ShellEvent {
-    Prompt {
-        folder: PathBuf,
-        branch: Option<String>,
-    },
-    Done {
-        command: String,
-        took: Duration,
-        failed: bool,
-    },
+    Prompt { folder: PathBuf, branch: Option<String> },
+    Done { command: String, took: Duration, failed: bool },
     Message(String),
 }
 

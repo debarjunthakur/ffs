@@ -59,7 +59,8 @@ pub fn report() -> Result<String, String> {
             } else {
                 "+\u{1f}%D{%s.%6.}\u{1f}%x\u{1f}%I\u{1f}"
             };
-            let args: Vec<&str> = if login { vec!["-l", "-x", "-i", "-c", "exit"] } else { vec!["-x", "-i", "-c", "exit"] };
+            let args: Vec<&str> =
+                if login { vec!["-l", "-x", "-i", "-c", "exit"] } else { vec!["-x", "-i", "-c", "exit"] };
             trace(&run(&args, &[("PS4", mark)])?.1)
         }
     };
@@ -133,7 +134,8 @@ fn trace(text: &str) -> Vec<Part> {
     let steps: Vec<(f64, &str, &str, &str)> = text
         .lines()
         .filter_map(|line| {
-            let mut fields = line.strip_prefix('+')?.trim_start_matches('+').strip_prefix('\u{1f}')?.splitn(4, '\u{1f}');
+            let mut fields =
+                line.strip_prefix('+')?.trim_start_matches('+').strip_prefix('\u{1f}')?.splitn(4, '\u{1f}');
             let (at, file, number, text) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
             Some((at.replace(',', ".").parse().ok()?, file, number, text))
         })
@@ -177,14 +179,17 @@ mod tests {
 
     #[test]
     fn powershell_times() {
-        let text = "Welcome!\nffs-time\tC:\\me\\profile.ps1\t3\t12.5\tImport-Module x\nffs-time\t\t0\t40\tthe first prompt";
+        let text =
+            "Welcome!\nffs-time\tC:\\me\\profile.ps1\t3\t12.5\tImport-Module x\nffs-time\t\t0\t40\tthe first prompt";
         let want = [part("profile.ps1:3", "Import-Module x", 12.5), part("", "the first prompt", 40.0)];
         assert_eq!(powershell(text), want);
     }
 
     #[test]
     fn traces_of_bash_and_zsh() {
-        let line = |plus: &str, at: &str, n: u32, text: &str| format!("{plus}\u{1f}{at}\u{1f}/home/me/.rc\u{1f}{n}\u{1f}{text}");
+        let line = |plus: &str, at: &str, n: u32, text: &str| {
+            format!("{plus}\u{1f}{at}\u{1f}/home/me/.rc\u{1f}{n}\u{1f}{text}")
+        };
         let text = [
             line("+", "100.000", 1, "fast"),
             line("++", "100.001", 4, "slow"),
