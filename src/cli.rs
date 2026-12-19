@@ -5,7 +5,7 @@ use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let opens_window = args.is_empty() || (args.len() == 1 && Path::new(&args[0]).is_dir());
+    let opens_window = args.is_empty() || args[0] == "-Embedding" || (args.len() == 1 && Path::new(&args[0]).is_dir());
     let exe = std::env::current_exe().unwrap_or_default().with_file_name("ffs.exe");
     let mut ffs = Command::new(&exe);
     ffs.args(args);
