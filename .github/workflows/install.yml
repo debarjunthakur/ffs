@@ -13,9 +13,11 @@ jobs:
     strategy:
       matrix:
         shell: [pwsh, powershell]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - name: Install the published release like a user
-        shell: ${{ matrix.shell }}
         run: |
           irm https://raw.githubusercontent.com/debarjunthakur/ffs/main/install.ps1 | iex
           $said = & "$env:LOCALAPPDATA\Programs\ffs\ffs.com" --version
