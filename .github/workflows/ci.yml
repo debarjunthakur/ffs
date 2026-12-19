@@ -29,7 +29,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb zsh fish mesa-vulkan-drivers libxkbcommon-x11-0 libxcursor1 libxi6
+          # Without these, zsh asks questions before its first prompt.
           touch ~/.zshrc
+          echo skip_global_compinit=1 > ~/.zshenv
           cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -39,6 +41,14 @@ jobs:
         run: |
           case $RUNNER_OS in
             Windows) test/smoke.sh target/debug/ffs.exe ;;
-            Linux) for shell in bash zsh fish; do SHELL=/usr/bin/$shell xvfb-run -a test/smoke.sh target/debug/ffs || exit 1; done ;;
+            Linux) 
+              for shell in bash zsh fish; do
+                SHELL=/usr/bin/$shell xvfb-run -a test/smoke.sh target/debug/ffs || failed="$failed $shell"
+              done
+              for shell in $failed; do
+                echo "== what $shell prints"
+                ZDOTDIR=~/.local/share/ffs/shell/zsh timeout 5 script -qec "$shell -i" /dev/null < /dev/null | cat -v | head -30
+              done
+              [ -z "$failed" ] ;;
             macOS) test/smoke.sh target/debug/ffs ;;
           esac
