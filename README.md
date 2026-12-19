@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> This project has moved. It is now maintained at **<https://github.com/Itshardtofindagoodname/ffs>**.
+
 # ffs
 
 A fast, animated terminal, written in Rust.
