@@ -24,9 +24,36 @@ pub fn let_others_take_focus() {
     }
 }
 
+// Written by the installer. Windows drops notifications of unknown ids.
+#[cfg(windows)]
+const APP_ID: &str = "debarjunthakur.ffs";
+
+#[cfg(windows)]
+fn installed() -> bool {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, value) = (wide(&format!("Software\\Classes\\AppUserModelId\\{APP_ID}")), wide("DisplayName"));
+    let none = std::ptr::null_mut;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            none(),
+            none().cast(),
+            none().cast(),
+        ) == 0
+    }
+}
+
 pub fn notify(title: &str, text: &str) {
     let mut message = notify_rust::Notification::new();
     message.summary(title).body(text).appname("ffs");
+    #[cfg(windows)]
+    if installed() {
+        message.app_id(APP_ID);
+    }
     std::thread::spawn(move || {
         if let Err(e) = message.show() {
             eprintln!("ffs: could not show a notification: {e}");

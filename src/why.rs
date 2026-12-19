@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -165,8 +164,7 @@ fn fish(text: &str) -> Vec<Part> {
 }
 
 fn short(file: &str) -> String {
-    let path = PathBuf::from(file);
-    path.file_name().unwrap_or(Path::new(file).as_os_str()).to_string_lossy().into_owned()
+    file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned()
 }
 
 #[cfg(test)]

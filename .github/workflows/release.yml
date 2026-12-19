@@ -1,0 +1,95 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: ["packaging/**", ".github/workflows/release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu, so the binary runs on older distributions too.
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - name: Version
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [[ $GITHUB_REF == refs/tags/* && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "The tag is $GITHUB_REF_NAME, Cargo.toml says $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - if: runner.os == 'Windows'
+        run: cargo build --release --locked
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction Ignore)) { choco install innosetup -y --no-progress }
+          iscc /Q "/DVersion=$env:VERSION" packaging\windows\ffs.iss
+          if ($LASTEXITCODE) { exit 1 }
+          $zip = New-Item -ItemType Directory "$env:RUNNER_TEMP\ffs"
+          Copy-Item target\release\ffs.exe, LICENSE, README.md $zip
+          Copy-Item target\release\ffs-cli.exe $zip\ffs.com
+          Compress-Archive $zip\* "dist\ffs-$env:VERSION-windows-x64.zip"
+      - name: Install, run, uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: test\installer.ps1 "dist\ffs-$env:VERSION-windows-x64-setup.exe"
+
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb mesa-vulkan-drivers desktop-file-utils
+          cargo build --release --locked
+          packaging/linux/package.sh "$VERSION"
+          sudo apt-get install -y ./dist/*.deb
+          xvfb-run -a test/smoke.sh /usr/bin/ffs
+          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a test/smoke.sh "$PWD"/dist/*.AppImage
+
+      - if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          packaging/macos/package.sh "$VERSION"
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/ffs" dist/*.dmg
+          codesign --verify --strict "$RUNNER_TEMP/ffs/ffs.app"
+          test/smoke.sh "$RUNNER_TEMP/ffs/ffs.app/Contents/MacOS/ffs"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes *

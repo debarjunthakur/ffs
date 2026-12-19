@@ -2,7 +2,15 @@
 
 A fast, animated terminal, written in Rust.
 
-Early version. Runs on Windows; Linux and macOS are untested.
+![Typing and running commands in ffs](website/demo.gif)
+
+## Install
+
+Get the installer for Windows, the `.dmg` for macOS, or the `.deb`, `.AppImage` or `.tar.gz` for Linux from the
+[latest release](https://github.com/debarjunthakur/ffs/releases/latest). The files are not signed, so Windows and macOS
+ask before they open ffs the first time.
+
+Early version, developed on Windows. On Linux and macOS only the automated tests have run so far.
 
 ## Build
 
