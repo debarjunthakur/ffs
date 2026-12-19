@@ -53,7 +53,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb mesa-vulkan-drivers
+          sudo apt-get install -y xvfb mesa-vulkan-drivers desktop-file-utils
           cargo build --release --locked
           packaging/linux/package.sh "$VERSION"
           sudo apt-get install -y ./dist/*.deb
