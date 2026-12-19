@@ -612,10 +612,11 @@ impl App {
             .with_inner_size(LogicalSize::new(1160.0, 720.0));
         #[cfg(windows)]
         let attributes = {
-            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+            use winit::platform::windows::{CornerPreference, IconExtWindows, WindowAttributesExtWindows};
             attributes
                 .with_undecorated_shadow(true)
                 .with_corner_preference(CornerPreference::Round)
+                .with_window_icon(winit::window::Icon::from_resource(1, None).ok())
                 // Avoids a white backing surface when transparent.
                 .with_no_redirection_bitmap(true)
         };
