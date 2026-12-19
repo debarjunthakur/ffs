@@ -23,6 +23,20 @@ pub enum Msg {
     Stop,
 }
 
+pub enum Source {
+    Shell(Pty),
+    #[cfg(windows)]
+    Guest(Pipes),
+}
+
+/// The ends of a console that another process runs.
+#[cfg(windows)]
+pub struct Pipes {
+    pub input: std::fs::File,
+    pub output: std::fs::File,
+    pub signal: std::fs::File,
+}
+
 pub struct Handle {
     tx: Sender<Msg>,
     poller: Arc<Poller>,
@@ -36,7 +50,7 @@ impl Handle {
 }
 
 pub fn spawn<T: EventListener + Send + 'static>(
-    pty: Pty,
+    source: Source,
     term: Arc<FairMutex<Term<T>>>,
     listener: T,
     on_mark: impl FnMut(Mark, &mut Term<T>) + Send + 'static,
@@ -45,6 +59,14 @@ pub fn spawn<T: EventListener + Send + 'static>(
     let (tx, rx) = channel();
     let poller = Arc::new(Poller::new()?);
     let handle = Handle { tx, poller: poller.clone() };
+    let pty = match source {
+        Source::Shell(pty) => pty,
+        #[cfg(windows)]
+        Source::Guest(pipes) => {
+            serve_guest(pipes, rx, term, listener, on_mark, after_turn)?;
+            return Ok(handle);
+        }
+    };
     let mut shell = Loop { pty, term, listener, poller, rx, unsent: VecDeque::new(), on_mark, after_turn };
     std::thread::Builder::new().name("shell".into()).spawn(move || {
         if let Err(e) = shell.run() {
@@ -53,6 +75,53 @@ pub fn spawn<T: EventListener + Send + 'static>(
         let _ = shell.pty.deregister(&shell.poller);
     })?;
     Ok(handle)
+}
+
+#[cfg(windows)]
+fn serve_guest<T: EventListener + Send + 'static>(
+    mut pipes: Pipes,
+    rx: Receiver<Msg>,
+    term: Arc<FairMutex<Term<T>>>,
+    listener: T,
+    mut on_mark: impl FnMut(Mark, &mut Term<T>) + Send + 'static,
+    mut after_turn: impl FnMut() + Send + 'static,
+) -> io::Result<()> {
+    std::thread::Builder::new().name("guest output".into()).spawn(move || {
+        let (mut parser, mut scanner): (Processor, _) = (Processor::new(), Scanner::default());
+        let mut buffer = vec![0; TURN];
+        // shortcut: synchronized updates are not cut off after their time limit, they end with the next output.
+        while let Ok(len @ 1..) = pipes.output.read(&mut buffer) {
+            let mut term = term.lock();
+            scanner.feed(&buffer[..len], |piece| match piece {
+                Piece::Text(text) => parser.advance(&mut *term, text),
+                Piece::Mark(mark) => on_mark(mark, &mut term),
+            });
+            drop(term);
+            after_turn();
+            listener.send_event(Event::Wakeup);
+        }
+        listener.send_event(Event::Exit);
+    })?;
+    std::thread::Builder::new().name("guest input".into()).spawn(move || {
+        // Dropping the pipes closes the console.
+        for msg in rx {
+            let sent = match msg {
+                Msg::Input(bytes) => pipes.input.write_all(&bytes),
+                Msg::Resize(size) => pipes.signal.write_all(&resize_signal(size)),
+                Msg::Stop => break,
+            };
+            if sent.is_err() {
+                break;
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// What ConPTY reads from its signal pipe: the number of the request, the columns, the lines.
+#[cfg(windows)]
+fn resize_signal(size: WindowSize) -> Vec<u8> {
+    [8, size.num_cols, size.num_lines].iter().flat_map(|n| n.to_le_bytes()).collect()
 }
 
 struct Loop<T: EventListener, M, A> {
@@ -184,7 +253,7 @@ mod tests {
         let term = Arc::new(FairMutex::new(Term::new(Config::default(), &size, VoidListener)));
         let pty = tty::new(&options, window, 0).unwrap();
         std::thread::sleep(Duration::from_millis(1500));
-        let handle = spawn(pty, term.clone(), VoidListener, |_, _| {}, || {}).unwrap();
+        let handle = spawn(Source::Shell(pty), term.clone(), VoidListener, |_, _| {}, || {}).unwrap();
 
         let screen = || term.lock().bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(23), Column(79)));
         let start = Instant::now();
