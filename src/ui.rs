@@ -1,6 +1,8 @@
 use crate::complete::{Item, Kind};
 use crate::font::UiFont::{Medium, SemiBold};
 use crate::gpu::{Frame, Rect};
+use crate::panes::Bar;
+use crate::search::Search;
 use crate::theme::{Rgb, Theme, Ui, mix};
 
 pub const HEADER: f32 = 49.0;
@@ -13,7 +15,6 @@ pub const BOX_INSIDE: f32 = 12.0;
 pub const BOX_GAP: f32 = 12.0;
 
 pub mod icon {
-    pub const TERMINAL: char = '\u{eb8e}';
     pub const SETTINGS: char = '\u{e8b8}';
     pub const ADD: char = '\u{e145}';
     pub const SEARCH: char = '\u{ef7a}';
@@ -64,9 +65,35 @@ pub enum Action {
     Page(usize),
     Row(usize, usize),
     Slide(usize),
+    /// The line between two panes.
+    Bar(usize),
+    Show(Show),
+    Find(Find),
+}
+
+/// In the preview.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Show {
+    Area,
+    Back,
+    Reload,
+    Outside,
+    Move,
+    Close,
+    Link(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Find {
+    Case,
+    Regex,
+    Up,
+    Down,
+    Close,
 }
 
 pub struct Tab {
+    pub icon: char,
     pub label: String,
     pub dot: Option<Rgb>,
 }
@@ -84,6 +111,7 @@ pub struct PaneHead {
 }
 
 pub struct Palette {
+    pub hint: &'static str,
     pub query: String,
     pub selected: usize,
     pub entries: Vec<(char, String, String)>,
@@ -94,6 +122,9 @@ pub struct View {
     pub mouse: (f32, f32),
     pub maximized: bool,
     pub split: bool,
+    pub bars: Vec<Bar>,
+    /// Address of the link under the mouse.
+    pub link: Option<String>,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub panes: Vec<PaneHead>,
@@ -111,20 +142,29 @@ pub fn contains([x, y, w, h]: Rect, (px, py): (f32, f32)) -> bool {
 pub fn draw(frame: &mut Frame, view: &View, theme: &Theme) -> Vec<(Rect, Action)> {
     let ui = theme.ui();
     let mut hits = Vec::new();
-    for (i, pane) in view.panes.iter().enumerate() {
+    for pane in &view.panes {
         hits.push((pane.area, Action::Pane(pane.index)));
         pane_head(frame, view, pane, theme, &ui);
-        if i > 0 {
-            let [x, y, _, h] = pane.area;
-            frame.fill([x - 1.0, y, 1.0, h], 0.0, ui.line);
-        }
-    }
-    title_bar(frame, view, theme, &ui, &mut hits);
-    status_line(frame, view, theme, &ui, &mut hits);
-    if let Some(palette) = &view.palette {
-        draw_palette(frame, view, palette, theme, &ui, &mut hits);
     }
     hits
+}
+
+/// The lines between the panes, and everything around them.
+pub fn draw_frame(frame: &mut Frame, view: &View, theme: &Theme, hits: &mut Vec<(Rect, Action)>) {
+    let ui = theme.ui();
+    let near = (3.0 * view.scale).round();
+    for (i, bar) in view.bars.iter().enumerate() {
+        let [x, y, w, h] = bar.line;
+        let grab = if bar.down { [x, y - near, w, h + 2.0 * near] } else { [x - near, y, w + 2.0 * near, h] };
+        let hover = view.palette.is_none() && contains(grab, view.mouse);
+        frame.fill(bar.line, 0.0, if hover { theme.accent } else { ui.line });
+        hits.push((grab, Action::Bar(i)));
+    }
+    title_bar(frame, view, theme, &ui, hits);
+    status_line(frame, view, theme, &ui, hits);
+    if let Some(palette) = &view.palette {
+        draw_palette(frame, view, palette, theme, &ui, hits);
+    }
 }
 
 fn pane_head(frame: &mut Frame, view: &View, pane: &PaneHead, theme: &Theme, ui: &Ui) {
@@ -223,8 +263,7 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
     let end = x;
 
     let mut x = u(16.0);
-    frame.fill([x, mid - u(12.0), u(24.0), u(24.0)], 8.0 * s, theme.accent);
-    frame.icon(icon::TERMINAL, x + u(12.0), mid, 15.0 * s, ui.on_accent);
+    frame.logo(x, mid - u(12.0), u(24.0));
     x = frame.label("ffs", (x + u(32.0), mid), SemiBold, 15.0 * s, theme.fg, f32::MAX) + u(20.0);
 
     let dots = |tab: &Tab| if tab.dot.is_some() { u(16.0) } else { 0.0 };
@@ -245,7 +284,7 @@ fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut 
             frame.fill(rect, 6.0 * s, ui.hover);
         }
         let color = if active || hover { theme.fg } else { ui.muted };
-        frame.icon(icon::OS, at + u(12.0) + u(7.5), mid, 15.0 * s, if active { theme.accent } else { color });
+        frame.icon(tab.icon, at + u(12.0) + u(7.5), mid, 15.0 * s, if active { theme.accent } else { color });
         frame.label(&tab.label, (at + u(35.0), mid), Medium, 12.0 * s, color, text_w + 1.0);
         if let Some(dot) = tab.dot {
             frame.fill([at + u(43.0) + text_w, mid - 4.0 * s, 8.0 * s, 8.0 * s], 4.0 * s, dot);
@@ -284,6 +323,16 @@ fn status_line(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mu
     }
     frame.base([0.0, top, w, h], ui.bar);
     frame.fill([0.0, top, w, 1.0], 0.0, ui.line);
+    if let Some(link) = &view.link {
+        let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let how = format!("{key}+click to look at it here, {key}+Shift+click to open it outside");
+        let room = w - u(48.0);
+        let how_w = frame.label_width(&how, Medium, 12.0 * s);
+        let x =
+            frame.label(link, (u(24.0), mid), Medium, 12.0 * s, theme.accent, (room - how_w - u(24.0)).max(room / 2.0));
+        frame.label(&how, (x + u(16.0), mid), Medium, 12.0 * s, ui.muted, w - u(24.0) - x - u(16.0));
+        return;
+    }
     let end = frame.label(&view.status.0, (u(24.0), mid), Medium, 12.0 * s, theme.fg, w / 2.0);
     frame.label("UTF-8", (end + u(16.0), mid), Medium, 12.0 * s, ui.muted, f32::MAX);
     let gear = [w - u(24.0) - u(20.0), mid - u(11.0), u(22.0), u(22.0)];
@@ -350,6 +399,72 @@ pub fn suggestions(
     }
 }
 
+/// The search box in the top right corner of a pane.
+pub fn search(
+    frame: &mut Frame,
+    area: Rect,
+    search: &Search,
+    theme: &Theme,
+    s: f32,
+    mouse: (f32, f32),
+    hits: &mut Vec<(Rect, Action)>,
+) {
+    let ui = theme.ui();
+    let u = |v: f32| (v * s).round();
+    let w = u(420.0).min(area[2] - u(16.0));
+    let [x, y, w, h] = [area[0] + area[2] - w - u(8.0), area[1] + u(8.0), w, u(40.0)];
+    frame.fade([x, y + u(4.0), w, h], 10.0 * s, 12.0 * s, [0; 3], 60);
+    frame.fill([x - 1.0, y - 1.0, w + 2.0, h + 2.0], 11.0 * s, ui.line);
+    frame.fill([x, y, w, h], 10.0 * s, theme.bg);
+    hits.push(([x, y, w, h], Action::Nothing));
+    let mid = y + u(20.0);
+
+    let mut right = x + w - u(6.0);
+    let mut button = |frame: &mut Frame, what: Result<char, &str>, on: bool, action: Find| {
+        right -= u(28.0);
+        let rect = [right, mid - u(13.0), u(26.0), u(26.0)];
+        let hover = contains(rect, mouse);
+        if on || hover {
+            frame.fill(rect, 6.0 * s, if on { theme.accent } else { ui.hover });
+        }
+        let color = if on { ui.on_accent } else { ui.muted };
+        match what {
+            Ok(icon) => frame.icon(icon, right + u(13.0), mid, 16.0 * s, color),
+            Err(text) => {
+                let w = frame.label_width(text, SemiBold, 12.0 * s);
+                frame.label(text, (right + u(13.0) - w / 2.0, mid), SemiBold, 12.0 * s, color, f32::MAX);
+            }
+        }
+        hits.push((rect, Action::Find(action)));
+        right
+    };
+    button(frame, Ok(icon::CLOSE), false, Find::Close);
+    button(frame, Ok(icon::DOWN), false, Find::Down);
+    button(frame, Ok(icon::UP), false, Find::Up);
+    button(frame, Err(".*"), search.regex, Find::Regex);
+    let right = button(frame, Err("Aa"), search.case, Find::Case);
+
+    let status = search.status();
+    let status_w = frame.label_width(&status, Medium, 12.0 * s);
+    let bad = search.hits.is_empty() && !status.is_empty();
+    let at = right - u(8.0) - status_w;
+    frame.label(&status, (at, mid), Medium, 12.0 * s, if bad { ui.danger } else { ui.muted }, f32::MAX);
+    frame.icon(icon::SEARCH, x + u(20.0), mid, 15.0 * s, theme.accent);
+    let (left, room) = (x + u(36.0), at - x - u(48.0));
+    // The end of a long query is what is being typed.
+    let mut query = search.query.as_str();
+    while frame.label_width(query, Medium, 13.0 * s) > room && !query.is_empty() {
+        query = &query[query.chars().next().map_or(0, char::len_utf8)..];
+    }
+    let end = if search.query.is_empty() {
+        frame.label("Search", (left, mid), Medium, 13.0 * s, ui.muted, room);
+        left
+    } else {
+        frame.label(query, (left, mid), Medium, 13.0 * s, theme.fg, f32::MAX)
+    };
+    frame.fill([end + 1.0, mid - u(8.0), (1.5 * s).round(), u(16.0)], 0.0, theme.accent);
+}
+
 pub fn recording(frame: &mut Frame, time: std::time::Duration, keys: &str, theme: &Theme, s: f32) {
     let ui = theme.ui();
     let u = |v: f32| (v * s).round();
@@ -395,7 +510,7 @@ fn draw_palette(
     frame.icon(icon::SEARCH, x + u(25.0), mid, 18.0 * s, theme.accent);
     let (text_x, room) = (x + u(42.0), w - u(100.0));
     let end = if palette.query.is_empty() {
-        frame.label("Type a command...", (text_x, mid), Medium, 14.0 * s, ui.muted, room);
+        frame.label(palette.hint, (text_x, mid), Medium, 14.0 * s, ui.muted, room);
         text_x - 1.0
     } else {
         frame.label(&palette.query, (text_x, mid), Medium, 14.0 * s, theme.fg, room)

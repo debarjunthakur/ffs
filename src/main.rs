@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod agents;
 mod app;
 mod blocks;
 mod boxdraw;
@@ -10,14 +11,21 @@ mod draw;
 mod font;
 mod fx;
 mod gpu;
+#[cfg(windows)]
+mod handoff;
 mod history;
 mod keys;
+mod links;
 mod marks;
 mod packs;
+mod page;
+mod panes;
 mod platform;
+mod preview;
 mod pty;
 mod record;
 mod resident;
+mod search;
 mod session;
 mod settings;
 mod shell;
@@ -26,6 +34,7 @@ mod tray;
 mod ui;
 mod wallpaper;
 mod warm;
+mod web;
 mod why;
 
 use std::path::PathBuf;
@@ -46,6 +55,13 @@ pub enum UserEvent {
     Recorded(Result<PathBuf, String>),
     Picture(PathBuf),
     Request(resident::Request),
+    Preview(u64, links::Target, Result<Box<preview::Loaded>, String>),
+    PreviewChanged(u64),
+    PageTitle(u64, String),
+    /// A page wants to open another one in a new window.
+    PageOpens(u64, String),
+    #[cfg(windows)]
+    Guest(handoff::Guest),
 }
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -62,6 +78,13 @@ const HELP: &str = "ffs, a fast, animated terminal
   ffs            open a window
   ffs <folder>   open a window in that folder
   ffs quit       close every window and stop ffs
+
+  ffs show <file or address>   look at it next to the shell: Markdown, PDF,
+                               pictures, text, folders, HTML, web pages
+  ffs show --tab <...>         in a tab of its own
+  ffs show --close
+  ffs agents on                tell Claude Code, Codex and Gemini CLI about that
+  ffs default-terminal on      open programs and scripts in ffs (Windows 11)
 
   ffs settings               every setting and its value
   ffs theme dracula          change one, in all open windows too
@@ -90,22 +113,40 @@ fn main() -> ExitCode {
     if let Some(done) = settings::command_line(&args) {
         return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
     }
+    let say_result = |done: Result<String, String>| say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
     let dir = match args[..] {
         [] => session::start_dir(),
+        ["show", "--close"] => {
+            let sent = resident::send(&agents::hide());
+            return if sent { ExitCode::SUCCESS } else { say("ffs is not running.", false) };
+        }
+        ["show", target] | ["show", "--tab", target] | ["show", target, "--tab"] => {
+            return match agents::show(target, args.len() == 3) {
+                Ok(request) => open(Some(session::start_dir()), Some(request)),
+                Err(e) => say(&e, false),
+            };
+        }
+        ["mcp"] => {
+            agents::serve();
+            return ExitCode::SUCCESS;
+        }
+        ["agents"] => return say_result(agents::command(None)),
+        ["agents", value] => return say_result(agents::command(Some(value))),
+        #[cfg(windows)]
+        ["default-terminal"] => return say_result(handoff::command(None)),
+        #[cfg(windows)]
+        ["default-terminal", value] => return say_result(handoff::command(Some(value))),
+        #[cfg(not(windows))]
+        ["default-terminal", ..] => {
+            return say("Choose the default terminal in the settings of your desktop.", false);
+        }
+        // Windows starts us like this when a program needs a terminal.
+        ["-Embedding"] => return open(None, None),
         ["--help" | "-h"] => return say(HELP, true),
         ["--version" | "-V"] => return say(concat!("ffs ", env!("CARGO_PKG_VERSION")), true),
-        ["why-slow"] => {
-            let done = why::report();
-            return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
-        }
-        ["add", from] => {
-            let done = packs::add(from);
-            return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
-        }
-        ["remove", name] => {
-            let done = packs::remove(name);
-            return say(done.as_ref().unwrap_or_else(|e| e), done.is_ok());
-        }
+        ["why-slow"] => return say_result(why::report()),
+        ["add", from] => return say_result(packs::add(from)),
+        ["remove", name] => return say_result(packs::remove(name)),
         ["packs"] => return say(&packs::list(), true),
         ["quit"] => {
             let stopped = resident::send(&resident::Request::Quit);
@@ -117,12 +158,14 @@ fn main() -> ExitCode {
         },
         _ => return say(HELP, false),
     };
-    open(dir)
+    open(Some(dir), None)
 }
 
-fn open(dir: PathBuf) -> ExitCode {
+/// Asks the ffs that runs already, or starts with a window in this folder.
+fn open(dir: Option<PathBuf>, request: Option<resident::Request>) -> ExitCode {
     platform::let_others_take_focus();
-    if resident::send(&resident::Request::Open(dir.clone())) {
+    let ask = request.clone().or(dir.clone().map(resident::Request::Open));
+    if ask.is_some_and(|ask| resident::send(&ask)) {
         trace("handed to the running ffs");
         return ExitCode::SUCCESS;
     }
@@ -138,7 +181,12 @@ fn open(dir: PathBuf) -> ExitCode {
     if let Err(e) = &resident {
         eprintln!("ffs: later windows will open on their own: {e}");
     }
-    let mut app = app::App::new(event_loop.create_proxy(), dir, resident.is_ok());
+    #[cfg(windows)]
+    {
+        let proxy = event_loop.create_proxy();
+        handoff::listen(move |guest| drop(proxy.send_event(UserEvent::Guest(guest))));
+    }
+    let mut app = app::App::new(event_loop.create_proxy(), dir, request, resident.is_ok());
     match event_loop.run_app(&mut app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => say(&format!("ffs stopped: {e}"), false),

@@ -85,6 +85,48 @@ pub fn reduced_motion() -> bool {
     false
 }
 
+/// Opens an address in the browser and a document in its program. Other files could be programs themselves, so
+/// only their folder is opened.
+pub fn open(target: &crate::links::Target) {
+    use std::process::Command;
+
+    use crate::links::Target;
+
+    let (what, direct) = match target {
+        Target::Web(url) => (url.clone().into(), true),
+        Target::File(path, _) => (path.clone(), path.is_dir() || crate::preview::is_document(path)),
+    };
+    std::thread::spawn(move || {
+        #[cfg(windows)]
+        let done = if direct {
+            use windows_sys::Win32::UI::Shell::ShellExecuteW;
+            use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            let wide = |text: &std::ffi::OsStr| {
+                std::os::windows::ffi::OsStrExt::encode_wide(text).chain([0]).collect::<Vec<u16>>()
+            };
+            let (verb, what, none) = (wide("open".as_ref()), wide(what.as_os_str()), std::ptr::null());
+            // SAFETY: the strings end with a zero and live until the call returns.
+            let done =
+                unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), what.as_ptr(), none, none, SW_SHOWNORMAL) };
+            if done as usize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        } else {
+            let mut explorer = Command::new("explorer.exe");
+            std::os::windows::process::CommandExt::raw_arg(&mut explorer, format!("/select,\"{}\"", what.display()));
+            explorer.spawn().map(drop)
+        };
+        #[cfg(target_os = "macos")]
+        let done = Command::new("open").args((!direct).then_some("-R")).arg(&what).status().map(drop);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let done = {
+            let what = if direct { what.as_path() } else { what.parent().unwrap_or(&what) };
+            Command::new("xdg-open").arg(what).status().map(drop)
+        };
+        if let Err(e) = done {
+            eprintln!("ffs: could not open it: {e}");
+        }
+    });
+}
+
 // Hiding a visible window blocks for 1s on Windows 11, minimizing it first does not.
 pub fn hide(window: &winit::window::Window) {
     #[cfg(windows)]
