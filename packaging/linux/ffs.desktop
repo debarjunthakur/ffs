@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ffs
+GenericName=Terminal
+Comment=A fast, animated terminal
+Exec=ffs
+Icon=ffs
+Terminal=false
+Categories=System;TerminalEmulator;
