@@ -12,7 +12,7 @@ app=$(mktemp -d)/ffs.AppDir
 mkdir -p "$app/usr/bin"
 cp target/release/ffs "$app/usr/bin/"
 cp packaging/linux/ffs.desktop "$app/"
-cp assets/icon/ffs-256.png "$app/ffs.png"
+cp public/ffs-256.png "$app/ffs.png"
 ln -s usr/bin/ffs "$app/AppRun"
 tool=$(mktemp)
 curl -fsSL -o "$tool" "https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-$arch.AppImage"

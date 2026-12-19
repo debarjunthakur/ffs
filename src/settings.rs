@@ -313,7 +313,7 @@ impl Panel {
         };
         match self.page {
             0 => {
-                let themes = themes().map(|t| Row::Theme(t, t.name == config.theme));
+                let themes = themes().map(|t| Row::Theme(t, std::ptr::eq(t, config.theme())));
                 named(&["opacity", "blur"]).into_iter().chain(themes).collect()
             }
             1 => {
@@ -670,7 +670,7 @@ mod tests {
     #[test]
     fn wrong_values_change_nothing() {
         for (name, value, want) in [
-            ("theme", "nope", "Choose one of: ffs, ffsdark"),
+            ("theme", "nope", "Choose one of: ffs, ffs-light"),
             ("opacity", "5", "from 10 to 100"),
             ("speed", "nan", "from 0.25 to 4"),
             ("blur", "maybe", "on or off"),
