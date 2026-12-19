@@ -1,4 +1,4 @@
-; iscc /DVersion=0.2.0 packaging\windows\ffs.iss
+; iscc /DVersion=1.0.0 packaging\windows\ffs.iss
 #define AppId "debarjunthakur.ffs"
 
 [Setup]
@@ -15,7 +15,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ChangesEnvironment=yes
 LicenseFile=LICENSE
-SetupIconFile=assets\icon\ffs.ico
+SetupIconFile=public\ffs.ico
 UninstallDisplayIcon={app}\ffs.exe
 SolidCompression=yes
 WizardStyle=modern
@@ -26,7 +26,7 @@ OutputBaseFilename=ffs-{#Version}-windows-x64-setup
 [Files]
 Source: "target\release\ffs.exe"; DestDir: "{app}"; BeforeInstall: StopFfs
 Source: "target\release\ffs-cli.exe"; DestDir: "{app}"; DestName: "ffs.com"
-Source: "assets\icon\ffs-256.png"; DestDir: "{app}"; DestName: "ffs.png"
+Source: "public\ffs-256.png"; DestDir: "{app}"; DestName: "ffs.png"
 
 [Icons]
 Name: "{autoprograms}\ffs"; Filename: "{app}\ffs.exe"; AppUserModelID: "{#AppId}"
@@ -35,11 +35,19 @@ Name: "{autoprograms}\ffs"; Filename: "{app}\ffs.exe"; AppUserModelID: "{#AppId}
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppId}"; ValueType: string; ValueName: "DisplayName"; ValueData: "ffs"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppId}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\ffs.png"
 Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{code:PathWith|{app}}"
+#define Menu(str Place) \
+  'Root: HKCU; Subkey: "Software\Classes\' + Place + '\shell\ffs"; ValueType: string; ValueData: "Open in ffs"; Flags: uninsdeletekey' + NewLine + \
+  'Root: HKCU; Subkey: "Software\Classes\' + Place + '\shell\ffs"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\ffs.exe"' + NewLine + \
+  'Root: HKCU; Subkey: "Software\Classes\' + Place + '\shell\ffs\command"; ValueType: string; ValueData: """{app}\ffs.exe"" ""%V\."""'
+#emit Menu("Directory")
+#emit Menu("Directory\Background")
+#emit Menu("Drive")
 
 [Run]
 Filename: "{app}\ffs.exe"; Description: "Open ffs"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{app}\ffs.exe"; Parameters: "default-terminal off"; RunOnceId: "default"; Flags: runhidden
 Filename: "{app}\ffs.exe"; Parameters: "quit"; RunOnceId: "quit"; Flags: runhidden
 
 [Code]

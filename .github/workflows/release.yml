@@ -49,6 +49,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: test\installer.ps1 "dist\ffs-$env:VERSION-windows-x64-setup.exe"
+      - name: Default terminal
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: test\handoff.ps1 target\release\ffs.exe
 
       - if: runner.os == 'Linux'
         run: |
