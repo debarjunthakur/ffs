@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::Line;
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Config as TermConfig, Term};
+use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::tty;
 use winit::event_loop::EventLoopProxy;
 
@@ -72,6 +73,7 @@ pub struct Session {
     blocks: Arc<Mutex<Blocks>>,
     pty: pty::Handle,
     pub shell: String,
+    pub marked: bool,
     pub title: String,
     pub folder: Option<PathBuf>,
     pub branch: Option<String>,
@@ -89,7 +91,7 @@ impl Session {
         proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
         let launch = Launch::new(config);
-        let name = launch.name();
+        let (name, has_marks) = (launch.name(), launch.marked);
         env.insert("TERM_PROGRAM".into(), "ffs".into());
         env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
         env.insert("COLORTERM".into(), "truecolor".into());
@@ -152,7 +154,18 @@ impl Session {
         };
         let pty = pty::spawn(pty, term.clone(), listener, on_mark, after_turn)
             .map_err(|e| format!("Could not read from {name}: {e}"))?;
-        Ok(Self { id, term, blocks, pty, shell: name, title: String::new(), folder: None, branch: None, took: None })
+        Ok(Self {
+            id,
+            term,
+            blocks,
+            pty,
+            shell: name,
+            marked: has_marks,
+            title: String::new(),
+            folder: None,
+            branch: None,
+            took: None,
+        })
     }
 
     pub fn blocks(&self) -> MutexGuard<'_, Blocks> {
@@ -165,7 +178,15 @@ impl Session {
 
     pub fn resize(&self, size: GridSize, cell: Cell) {
         let mut term = self.term.lock();
+        let history = term.history_size();
         term.resize(size);
+        // ConPTY adds new lines at the bottom and then repaints. Lines from the scrollback would be overwritten.
+        let pulled = history.saturating_sub(term.history_size());
+        if cfg!(windows) && pulled > 0 && !term.mode().contains(TermMode::ALT_SCREEN) {
+            let screen = Line(0)..Line(size.lines as i32);
+            term.grid_mut().scroll_up(&screen, pulled);
+            term.grid_mut().cursor.point.line -= pulled;
+        }
         self.blocks().keep(&mut term);
         drop(term);
         self.pty.send(Msg::Resize(size.window_size(cell)));

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use alacritty_terminal::event::{Event as TermEvent, WindowSize};
 use alacritty_terminal::grid::Scroll;
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{ClipboardType, TermMode};
 use alacritty_terminal::vte::ansi::Rgb as TermRgb;
@@ -36,6 +36,8 @@ use crate::{UserEvent, blocks, draw, keys, packs, platform, trace, tray};
 const LONG: Duration = Duration::from_secs(10);
 const FRAME: Duration = Duration::from_millis(8);
 const BLINK: Duration = Duration::from_millis(500);
+/// Shorter commands do not change the input box.
+const SETTLE: Duration = Duration::from_millis(300);
 const PULSE: Duration = Duration::from_millis(1200);
 const BLINK_FOR: Duration = Duration::from_secs(15);
 
@@ -72,6 +74,10 @@ struct Pane {
     area: Rect,
     at: (f32, f32),
     grid: GridSize,
+    /// Output and input have frames of their own, unless a full-screen program runs.
+    boxed: bool,
+    /// Where the cursor was in the last frame.
+    cursor: (f32, f32),
     rows: Vec<Row>,
     alert: bool,
     messaged: Option<Instant>,
@@ -122,6 +128,8 @@ struct Win {
     key_at: Option<Instant>,
     typed: Instant,
     next_frame: Option<Instant>,
+    /// When the input box has something new to say.
+    settle: Option<Duration>,
     opened: Instant,
     drawn: bool,
 }
@@ -153,17 +161,25 @@ impl Win {
         (config.padding * self.scale()).round()
     }
 
-    fn place(&self, config: &Config, i: usize, n: usize) -> (Rect, (f32, f32), GridSize) {
+    fn place(&self, config: &Config, i: usize, n: usize, boxed: bool) -> (Rect, (f32, f32), GridSize) {
         let (s, pad) = (self.scale(), self.padding(config));
-        let (top, bottom) = ((ui::HEADER * s).round(), (ui::STATUS * s).round());
+        let u = |v: f32| (v * s).round();
+        let (top, bottom) = (u(ui::HEADER), u(ui::STATUS));
         let (width, height) = (self.size.width as f32, self.size.height as f32 - top - bottom);
         let w = (width / n as f32).floor();
         let x = i as f32 * w;
         let area = [x, top, if i == 0 { w } else { width - x }, height];
-        let at = (x + pad, top + pad + (ui::PANE_HEAD * s).round());
+        let (at, right, end) = if boxed {
+            let side = pad + u(ui::BOX_SIDE);
+            let input = self.cell.h + 2.0 * u(ui::BOX_INSIDE);
+            let at = (x + side, top + pad + u(ui::BOX_TOP) + u(ui::BOX_INSIDE));
+            (at, side, top + height - pad - input - u(ui::BOX_GAP) - u(ui::BOX_INSIDE))
+        } else {
+            ((x + pad, top + pad + u(ui::PANE_HEAD)), pad, top + height - pad / 2.0)
+        };
         let grid = GridSize {
-            cols: ((area[2] - 2.0 * pad) / self.cell.w).max(2.0) as usize,
-            lines: ((top + height - pad / 2.0 - at.1) / self.cell.h).max(1.0) as usize,
+            cols: ((area[0] + area[2] - right - at.0) / self.cell.w).max(2.0) as usize,
+            lines: ((end - at.1) / self.cell.h).max(1.0) as usize,
         };
         (area, at, grid)
     }
@@ -173,12 +189,12 @@ impl Win {
         let cell = fonts.cell(self.px, config.font.line_height);
         let changed = cell != self.cell;
         self.cell = cell;
-        let places = [1, 2].map(|n| [0, 1].map(|i| self.place(config, i, n)));
+        let places = [1, 2].map(|n| [0, 1].map(|i| [false, true].map(|boxed| self.place(config, i, n, boxed))));
         for tab in &mut self.tabs {
             let visible = tab.visible();
             let n = visible.len();
             for (i, pane) in tab.panes[visible].iter_mut().enumerate() {
-                let (area, at, grid) = places[n - 1][i];
+                let (area, at, grid) = places[n - 1][i][pane.boxed as usize];
                 (pane.area, pane.at) = (area, at);
                 if changed || grid != pane.grid {
                     pane.grid = grid;
@@ -187,6 +203,21 @@ impl Win {
             }
         }
         self.window.request_redraw();
+    }
+
+    /// Gives full-screen programs the whole pane, and takes it back when they end.
+    fn fit_boxes(&mut self, config: &Config, fonts: &Fonts) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let visible = tab.visible();
+        let mut changed = false;
+        for pane in &mut tab.panes[visible] {
+            let full_screen = pane.session.term.lock().mode().contains(TermMode::ALT_SCREEN);
+            let boxed = config.boxed() && pane.session.marked && !full_screen;
+            changed |= std::mem::replace(&mut pane.boxed, boxed) != boxed;
+        }
+        if changed {
+            self.layout(config, fonts);
+        }
     }
 
     fn select_tab(&mut self, i: usize) {
@@ -248,18 +279,27 @@ impl Win {
         })
     }
 
-    fn mouse_cell(&self) -> Option<(usize, usize, Side)> {
+    /// What is under the mouse: the line, the column, and which half of the cell.
+    fn mouse_row(&self) -> Option<(Row, usize, Side)> {
         let pane = self.pane()?;
-        let x = ((self.mouse.x as f32 - pane.at.0) / self.cell.w).max(0.0);
-        let y = ((self.mouse.y as f32 - pane.at.1) / self.cell.h).max(0.0);
+        let (x, y) = ((self.mouse.x as f32 - pane.at.0) / self.cell.w, self.mouse.y as f32 - pane.at.1);
+        let row = *pane.rows.iter().rev().find(|r| r.y <= y).or(pane.rows.first())?;
+        let x = (x - row.shift as f32).max(row.skip as f32);
         let side = if x.fract() < 0.5 && (x as usize) < pane.grid.cols { Side::Left } else { Side::Right };
-        Some(((x as usize).min(pane.grid.cols - 1), (y as usize).min(pane.grid.lines - 1), side))
+        Some((row, (x as usize).min(pane.grid.cols - 1), side))
+    }
+
+    /// Column and line as programs count them.
+    fn mouse_cell(&self) -> Option<(usize, usize, Side)> {
+        let (row, column, side) = self.mouse_row()?;
+        let pane = self.pane()?;
+        let line = row.line.0 + pane.session.term.lock().grid().display_offset() as i32;
+        Some((column, (line.max(0) as usize).min(pane.grid.lines - 1), side))
     }
 
     fn mouse_point(&self) -> Option<(Point, Side)> {
-        let (column, line, side) = self.mouse_cell()?;
-        let line = self.pane()?.rows.get(line).or(self.pane()?.rows.last())?.line;
-        Some((Point::new(line, Column(column)), side))
+        let (row, column, side) = self.mouse_row()?;
+        Some((Point::new(row.line, Column(column)), side))
     }
 
     fn blinking(&self, config: &Config) -> bool {
@@ -358,7 +398,7 @@ impl Win {
         let animating = animating || (self.focused && self.panel.as_ref().is_some_and(|p| p.animating(config)));
         let pulsing = config.suggestions == Suggestions::Keycap
             && self.pane().and_then(|p| p.ghost.as_ref()).is_some_and(|g| g.1.elapsed() < PULSE);
-        let wait = if animating || pulsing { Some(FRAME) } else { recorder.map(|_| record::FRAME) };
+        let wait = if animating || pulsing { Some(FRAME) } else { recorder.map(|_| record::FRAME).or(self.settle) };
         self.next_frame = wait.map(|wait| Instant::now() + wait);
 
         trace("frame");
@@ -414,7 +454,8 @@ impl Win {
         let (top, bottom) = ((ui::HEADER * scale).round(), (ui::STATUS * scale).round());
         frame.picture([0.0, top, size.0, size.1 - top - bottom], 1.0 - config.wallpaper.transparency as f32 / 100.0);
         let animate = config.animations.on();
-        let mut anchor = None;
+        let (mut anchor, mut settle) = (None, None);
+        let padding = self.padding(config);
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             let active = i == self.active;
             let dot = if tab.panes.iter().any(|p| p.alert) {
@@ -433,7 +474,15 @@ impl Win {
                 let pane = &mut tab.panes[j];
                 let term = pane.session.term.lock();
                 let blocks = pane.session.blocks();
-                pane.rows = blocks.rows(&term);
+                let boxes = if pane.boxed {
+                    let (rows, first) = blocks.boxed_rows(&term);
+                    pane.rows = rows;
+                    Some(arrange(&mut pane.rows, first, pane.area, pane.at, self.cell, padding, scale))
+                } else {
+                    pane.rows = blocks.rows(&term);
+                    pane.rows.iter_mut().enumerate().for_each(|(i, row)| row.y = i as f32 * self.cell.h);
+                    None
+                };
                 if animate {
                     pane.fx.update(draw::screen(&term, theme, blocks.at_prompt()), &config.animations);
                 } else {
@@ -445,6 +494,7 @@ impl Win {
                     rows: &pane.rows,
                     area: pane.area,
                     at: pane.at,
+                    boxes,
                     active: focused,
                     focused: focused && in_use,
                     cursor_on,
@@ -470,11 +520,31 @@ impl Win {
                         .then(|| (pulse * std::f32::consts::PI * 3.0).sin().abs() * (1.0 - pulse));
                     draw::suggestion(&mut frame, &drawing, rest, typed.room, key, theme);
                 }
+                if boxes.is_some() {
+                    let empty = pane.typed.as_ref().is_some_and(|t| t.text.is_empty() && !t.suggested);
+                    let hint = match blocks.current() {
+                        // Most commands end at once, and a word that only flashes up is noise.
+                        Some((_, since)) if since.elapsed() < SETTLE => {
+                            settle = Some(SETTLE - since.elapsed());
+                            draw::Hint::None
+                        }
+                        Some((command, _)) => {
+                            let name: String = command.chars().filter(|c| !c.is_control()).take(80).collect();
+                            draw::Hint::Running(format!("{name} is running and gets your keys"))
+                        }
+                        None if blocks.starting() => draw::Hint::Muted(format!("Starting {}...", pane.session.shell)),
+                        None if empty && self.preedit.is_empty() => draw::Hint::Muted("Type a command".into()),
+                        None => draw::Hint::None,
+                    };
+                    draw::boxes(&mut frame, &drawing, &hint, theme, &colors);
+                }
                 if focused {
                     let cursor = term.grid().cursor.point;
-                    let row = pane.rows.iter().position(|r| r.line == cursor.line).unwrap_or(0);
-                    let at = (cursor.column.0 as f32 * self.cell.w, row as f32 * self.cell.h);
-                    anchor = Some((pane.at.0 + at.0, pane.at.1 + at.1));
+                    if let Some(row) = pane.rows.iter().find(|r| r.line == cursor.line) {
+                        let x = (cursor.column.0 as i32 + row.shift) as f32 * self.cell.w;
+                        pane.cursor = (pane.at.0 + x, pane.at.1 + row.y);
+                    }
+                    anchor = Some(pane.cursor);
                     if let Some(open) = &mut self.suggest {
                         match &pane.typed {
                             Some(typed) if typed.text == open.typed => {}
@@ -497,6 +567,7 @@ impl Win {
                     took: pane.session.took.map(blocks::time),
                     focused,
                     alert: pane.alert,
+                    boxed: pane.boxed,
                 });
                 if focused {
                     let os = match std::env::consts::OS {
@@ -518,9 +589,9 @@ impl Win {
         if let Some(tab) = self.tabs.get(self.active).filter(|_| self.palette.is_none()) {
             for j in tab.visible() {
                 let pane = &tab.panes[j];
-                for (i, row) in pane.rows.iter().enumerate() {
+                for row in &pane.rows {
                     if let Some(id) = row.block {
-                        let y = pane.at.1 + i as f32 * self.cell.h;
+                        let y = pane.at.1 + row.y;
                         hits.push(([pane.at.0 - 18.0 * scale, y, 13.0 * scale, self.cell.h], Action::Block(j, id)));
                     }
                 }
@@ -537,6 +608,7 @@ impl Win {
             ui::recording(&mut frame, time, &command::chord_of("record", &config.keys), theme, scale);
         }
         self.hits = hits;
+        self.settle = settle;
         frame.finish()
     }
 
@@ -656,6 +728,7 @@ impl App {
             key_at: None,
             typed: opened,
             next_frame: None,
+            settle: None,
             opened,
             drawn: false,
         };
@@ -684,7 +757,8 @@ impl App {
 
     fn start_session(&mut self, id: WindowId, dir: &Path, n: usize, env: HashMap<String, String>) -> Option<Pane> {
         let win = self.windows.get(&id)?;
-        let (cell, (area, at, grid)) = (win.cell, win.place(&self.config, n - 1, n));
+        let boxed = self.config.boxed();
+        let (cell, (area, at, grid)) = (win.cell, win.place(&self.config, n - 1, n, boxed));
         let session = match self.take_spare(dir, &env, grid, cell) {
             Some(session) => Ok(session),
             None => {
@@ -698,6 +772,8 @@ impl App {
                 area,
                 at,
                 grid,
+                boxed,
+                cursor: at,
                 rows: Vec::new(),
                 alert: false,
                 messaged: None,
@@ -1675,7 +1751,7 @@ impl App {
                 if self.history.is_none() {
                     self.history = Some(History::load(Config::data_dir().map(|d| d.join("history.txt"))));
                 }
-                let (grid, cell) = (win.place(&self.config, 0, 1).2, win.cell);
+                let (grid, cell) = (win.place(&self.config, 0, 1, self.config.boxed()).2, win.cell);
                 self.warm_up(grid, cell);
             }
             ShellEvent::Done { command, took, failed } => {
@@ -1719,6 +1795,26 @@ fn notice<'a>(wrong: &'a Option<String>, news: &'a Option<String>) -> Option<(&'
 fn suggestions(session: &Session, typed: &str, history: &History) -> Vec<Item> {
     let slash = if matches!(session.shell.as_str(), "bash" | "zsh" | "fish") { '/' } else { std::path::MAIN_SEPARATOR };
     complete::items(typed, session.folder.as_deref(), history, slash)
+}
+
+/// Puts the output above the input box and the text of both on their lines. Returns the two frames.
+fn arrange(rows: &mut [Row], first: usize, area: Rect, at: (f32, f32), cell: Cell, pad: f32, scale: f32) -> [Rect; 2] {
+    let u = |v: f32| (v * scale).round();
+    let (x, width) = (area[0] + pad, area[2] - 2.0 * pad);
+    let inside = u(ui::BOX_INSIDE);
+    let tall = (rows.len() - first).max(1) as f32 * cell.h + 2.0 * inside;
+    let input = [x, area[1] + area[3] - pad - tall, width, tall];
+    let top = at.1 - inside;
+    let output = [x, top, width, (input[1] - u(ui::BOX_GAP) - top).max(0.0)];
+    let end = output[1] + output[3] - inside - at.1;
+    for (i, row) in rows.iter_mut().enumerate() {
+        row.y = if i < first {
+            end - (first - i) as f32 * cell.h
+        } else {
+            input[1] + inside - at.1 + (i - first) as f32 * cell.h
+        };
+    }
+    [output, input]
 }
 
 fn pressed(key: &Key, mods: ModifiersState) -> Pressed {
@@ -1869,6 +1965,7 @@ impl ApplicationHandler<UserEvent> for App {
                 win.window.request_redraw();
             }
             WindowEvent::RedrawRequested => {
+                win.fit_boxes(&self.config, &self.fonts);
                 let Some(gpu) = &mut self.gpu else { return };
                 let notice = notice(&self.notice, &self.news);
                 win.render(gpu, &mut self.fonts, &self.config, notice, self.history.as_ref(), &mut self.recorder);
@@ -1894,11 +1991,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::Ime(Ime::Preedit(text, _)) => {
                 if let Some(pane) = win.pane() {
-                    let Point { line: Line(line), column } = pane.session.term.lock().grid().cursor.point;
-                    let x = pane.at.0 + column.0 as f32 * win.cell.w;
-                    let y = pane.at.1 + line as f32 * win.cell.h;
                     let size = PhysicalSize::new(win.cell.w, win.cell.h);
-                    win.window.set_ime_cursor_area(PhysicalPosition::new(x, y), size);
+                    win.window.set_ime_cursor_area(PhysicalPosition::new(pane.cursor.0, pane.cursor.1), size);
                 }
                 win.preedit = text;
                 win.window.request_redraw();

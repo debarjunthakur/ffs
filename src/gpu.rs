@@ -469,6 +469,13 @@ impl<'a> Frame<'a> {
         self.under.push(quad);
     }
 
+    /// The outline of a rounded rectangle, below the text.
+    pub fn outline(&mut self, [x, y, w, h]: Rect, radius: f32, width: f32, color: Rgb) {
+        let mut quad = self.quad([x - width, y - width, w + 2.0 * width, h + 2.0 * width], [0.0; 4], color, 4);
+        quad.shape = [w, h, radius, width];
+        self.under.push(quad);
+    }
+
     pub fn shine(&mut self, rect: Rect, color: Rgb, alpha: f32) {
         let mut quad = self.quad(rect, [0.0; 4], color, 0);
         quad.color[3] = (alpha * 255.0) as u8;

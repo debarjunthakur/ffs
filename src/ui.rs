@@ -6,6 +6,11 @@ use crate::theme::{Rgb, Theme, Ui, mix};
 pub const HEADER: f32 = 49.0;
 pub const STATUS: f32 = 31.0;
 pub const PANE_HEAD: f32 = 39.0;
+/// The frames around the output and the input: where the first starts, the space inside and between them.
+pub const BOX_TOP: f32 = 30.0;
+pub const BOX_SIDE: f32 = 18.0;
+pub const BOX_INSIDE: f32 = 12.0;
+pub const BOX_GAP: f32 = 12.0;
 
 pub mod icon {
     pub const TERMINAL: char = '\u{eb8e}';
@@ -74,6 +79,8 @@ pub struct PaneHead {
     pub took: Option<String>,
     pub focused: bool,
     pub alert: bool,
+    /// The text has a frame of its own.
+    pub boxed: bool,
 }
 
 pub struct Palette {
@@ -147,7 +154,9 @@ fn pane_head(frame: &mut Frame, view: &View, pane: &PaneHead, theme: &Theme, ui:
     let color = if pane.focused { theme.fg } else { ui.muted };
     let x = left + u(16.0);
     frame.label(&pane.place, (x, mid), Medium, 12.0 * s, color, end - x);
-    frame.fill([left, top + u(26.0), right - left, 1.0], 0.0, ui.line);
+    if !pane.boxed {
+        frame.fill([left, top + u(26.0), right - left, 1.0], 0.0, ui.line);
+    }
 }
 
 fn title_bar(frame: &mut Frame, view: &View, theme: &Theme, ui: &Ui, hits: &mut Vec<(Rect, Action)>) {

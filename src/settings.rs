@@ -35,8 +35,9 @@ const fn setting(name: &'static str, path: &'static [&'static str], label: &'sta
 
 use Kind::*;
 
-static SETTINGS: [Setting; 26] = [
+static SETTINGS: [Setting; 27] = [
     setting("theme", &["theme"], "Theme", Kind::Theme),
+    setting("input", &["input"], "Type commands", Choice(&["bottom", "inline"])),
     setting("opacity", &["opacity"], "Opacity", Number(10.0, 100.0, 5.0, "%")),
     setting("blur", &["blur"], "Blur what shows through", Switch),
     setting("font", &["font", "family"], "Font", Kind::Font),
@@ -318,7 +319,7 @@ impl Panel {
             1 => {
                 let bundled = Row::Font("default".into(), config.font.family.is_empty());
                 let fonts = self.families.iter().map(|f| Row::Font(f.clone(), *f == config.font.family));
-                named(&["size", "line-height", "padding", "cursor-blink"])
+                named(&["input", "size", "line-height", "padding", "cursor-blink"])
                     .into_iter()
                     .chain([bundled])
                     .chain(fonts)
