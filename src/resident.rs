@@ -7,6 +7,14 @@ use interprocess::local_socket::{GenericFilePath, Listener, ListenerOptions, Str
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     Open(PathBuf),
+    /// A file or an address to look at, next to the shell with this number or in a tab.
+    Show {
+        session: u64,
+        tab: bool,
+        target: String,
+    },
+    /// Close the preview next to this shell.
+    Hide(u64),
     Quit,
 }
 
@@ -14,15 +22,26 @@ impl Request {
     fn to_line(&self) -> Option<String> {
         Some(match self {
             Request::Open(dir) => format!("open {}\n", dir.to_str().filter(|d| !d.contains('\n'))?),
+            Request::Show { session, tab, target } => {
+                let place = if *tab { "tab" } else { "side" };
+                format!("show {session} {place} {}\n", Some(target).filter(|t| !t.contains('\n'))?)
+            }
+            Request::Hide(session) => format!("hide {session}\n"),
             Request::Quit => "quit\n".into(),
         })
     }
 
     fn parse(line: &str) -> Option<Self> {
         let line = line.strip_suffix('\n')?;
-        match line.strip_prefix("open ") {
-            Some(dir) => Some(Request::Open(dir.into())),
-            None => (line == "quit").then_some(Request::Quit),
+        match line.split_once(' ') {
+            Some(("open", dir)) => Some(Request::Open(dir.into())),
+            Some(("show", rest)) => {
+                let mut parts = rest.splitn(3, ' ');
+                let (session, place, target) = (parts.next()?.parse().ok()?, parts.next()?, parts.next()?);
+                Some(Request::Show { session, tab: place == "tab", target: target.into() })
+            }
+            Some(("hide", session)) => Some(Request::Hide(session.parse().ok()?)),
+            _ => (line == "quit").then_some(Request::Quit),
         }
     }
 }
@@ -83,7 +102,12 @@ mod tests {
 
     #[test]
     fn requests_survive_the_trip() {
-        for r in [Request::Open("C:/my projects/ünï".into()), Request::Quit] {
+        for r in [
+            Request::Open("C:/my projects/ünï".into()),
+            Request::Show { session: 7, tab: true, target: "C:/my notes/a b.md:12".into() },
+            Request::Hide(3),
+            Request::Quit,
+        ] {
             assert_eq!(Request::parse(&r.to_line().unwrap()), Some(r));
         }
         assert_eq!(Request::parse("open C:/cut off"), None);

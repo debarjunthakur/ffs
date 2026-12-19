@@ -7,8 +7,8 @@ mkdir -p dist "$app/Contents/MacOS" "$app/Contents/Resources" "$work/ffs.iconset
 lipo -create -output "$app/Contents/MacOS/ffs" target/{aarch64,x86_64}-apple-darwin/release/ffs
 sed "s/@VERSION@/$version/" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 for size in 16 32 128 256 512; do
-    sips -z $size $size assets/icon/ffs-1024.png --out "$work/ffs.iconset/icon_${size}x$size.png" > /dev/null
-    sips -z $((size * 2)) $((size * 2)) assets/icon/ffs-1024.png --out "$work/ffs.iconset/icon_${size}x$size@2x.png" > /dev/null
+    sips -z $size $size public/ffs-1024.png --out "$work/ffs.iconset/icon_${size}x$size.png" > /dev/null
+    sips -z $((size * 2)) $((size * 2)) public/ffs-1024.png --out "$work/ffs.iconset/icon_${size}x$size@2x.png" > /dev/null
 done
 iconutil -c icns -o "$app/Contents/Resources/ffs.icns" "$work/ffs.iconset"
 codesign --force --sign - "$app"

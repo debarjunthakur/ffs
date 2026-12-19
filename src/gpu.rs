@@ -10,6 +10,7 @@ use crate::theme::{Rgb, mix};
 
 const ATLAS: u32 = 2048;
 const PACK: u32 = 16;
+const PICTURE: u32 = 5;
 
 // Supported by every DX12, Metal and desktop Vulkan surface.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -40,6 +41,7 @@ struct Glyph {
 enum GlyphKey {
     Text { c: char, variant: Variant, px: u32, cell: (u32, u32), span: u32 },
     Ui { c: char, font: UiFont, px: u32 },
+    Logo(u32),
 }
 
 pub struct Gpu {
@@ -133,6 +135,7 @@ impl Gpu {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let atlas_group = bind(&device, &layout, &sampler, &atlas);
@@ -228,11 +231,24 @@ impl Gpu {
             pass.set_bind_group(0, &self.atlas_group, &[]);
             next += 1;
         }
-        let pack = |quad: &Quad| (quad.kind & 0xff == PACK).then_some((quad.kind >> 16) as usize);
-        for run in layers.quads[next..count].chunk_by(|a, b| pack(a) == pack(b)) {
-            let effect = pack(&run[0]).and_then(|i| self.effects.get(i));
+        let special = |quad: &Quad| {
+            let kind = quad.kind & 0xff;
+            matches!(kind, PACK | PICTURE).then_some((kind, (quad.kind >> 16) as usize))
+        };
+        for run in layers.quads[next..count].chunk_by(|a, b| special(a) == special(b)) {
+            let (effect, picture) = match special(&run[0]) {
+                Some((PACK, i)) => (self.effects.get(i), None),
+                Some((_, i)) => (None, layers.pictures.get(i)),
+                None => (None, None),
+            };
             pass.set_pipeline(effect.map_or(&self.pipeline, |e| &e.1));
+            if let Some(picture) = picture {
+                pass.set_bind_group(0, picture, &[]);
+            }
             pass.draw(0..4, next as u32..(next + run.len()) as u32);
+            if picture.is_some() {
+                pass.set_bind_group(0, &self.atlas_group, &[]);
+            }
             next += run.len();
         }
     }
@@ -240,22 +256,32 @@ impl Gpu {
     pub fn set_wallpaper(&mut self, picture: Option<image::RgbaImage>) {
         self.wallpaper = picture.map(|picture| {
             let (width, height) = picture.dimensions();
-            let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("wallpaper"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
+            (self.upload(&[picture]), (width as f32, height as f32))
+        });
+    }
+
+    /// A texture from a picture and its smaller versions, each half the size of the one before.
+    pub fn upload(&self, levels: &[image::RgbaImage]) -> wgpu::BindGroup {
+        let (width, height) = levels[0].dimensions();
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (i, level) in levels.iter().enumerate() {
+            let (width, height) = level.dimensions();
             let layout =
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: None };
-            self.queue.write_texture(texture.as_image_copy(), &picture, layout, size);
-            (bind(&self.device, &self.layout, &self.sampler, &texture), (width as f32, height as f32))
-        });
+            let to = wgpu::TexelCopyTextureInfo { mip_level: i as u32, ..texture.as_image_copy() };
+            let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+            self.queue.write_texture(to, level, layout, size);
+        }
+        bind(&self.device, &self.layout, &self.sampler, &texture)
     }
 
     pub fn clear_glyphs(&mut self) {
@@ -281,6 +307,16 @@ impl Gpu {
         }
         let image = fonts.ui_raster(c, font, px);
         self.store(key, image)
+    }
+
+    fn logo(&mut self, px: u32) -> Option<Glyph> {
+        if let Some(glyph) = self.glyphs.get(&GlyphKey::Logo(px)) {
+            return *glyph;
+        }
+        let data = crate::wallpaper::logo(px).into_raw();
+        let mut image = Image { content: Content::Color, data, ..Image::default() };
+        (image.placement.width, image.placement.height) = (px, px);
+        self.store(GlyphKey::Logo(px), Some(image))
     }
 
     fn store(&mut self, key: GlyphKey, image: Option<Image>) -> Option<Glyph> {
@@ -397,9 +433,13 @@ pub struct Frame<'a> {
     under: Vec<Quad>,
     over: Vec<Quad>,
     recorded: Option<usize>,
+    /// Text, pictures and filled shapes end here.
+    pub clip: Option<Rect>,
+    pictures: Vec<wgpu::BindGroup>,
 }
 
 pub struct Layers {
+    pictures: Vec<wgpu::BindGroup>,
     pub quads: Vec<Quad>,
     pub base: usize,
     pub picture: bool,
@@ -408,11 +448,21 @@ pub struct Layers {
 
 impl<'a> Frame<'a> {
     pub fn new(gpu: &'a mut Gpu, fonts: &'a mut Fonts, cell: Cell, px: f32, size: (f32, f32)) -> Self {
-        let (base, under, over) = Default::default();
-        Self { gpu, fonts, cell, px, size, opacity: 1.0, base, picture: None, under, over, recorded: None }
+        let (base, under, over, pictures) = Default::default();
+        let (opacity, picture, recorded, clip) = (1.0, None, None, None);
+        Self { gpu, fonts, cell, px, size, opacity, base, picture, under, over, recorded, clip, pictures }
     }
 
-    fn quad(&self, [x, y, w, h]: Rect, uv: [f32; 4], color: Rgb, kind: u32) -> Quad {
+    fn cut(&self, rect: Rect, uv: [f32; 4]) -> (Rect, [f32; 4]) {
+        let Some(clip) = self.clip else { return (rect, uv) };
+        let [x, y, w, h] = overlap(rect, clip);
+        let u = |at: f32| uv[0] + (uv[2] - uv[0]) * (at - rect[0]) / rect[2];
+        let v = |at: f32| uv[1] + (uv[3] - uv[1]) * (at - rect[1]) / rect[3];
+        ([x, y, w, h], [u(x), v(y), u(x + w), v(y + h)])
+    }
+
+    fn quad(&self, rect: Rect, uv: [f32; 4], color: Rgb, kind: u32) -> Quad {
+        let ([x, y, w, h], uv) = if matches!(kind, 1 | 2) { self.cut(rect, uv) } else { (rect, uv) };
         let nx = |v: f32| v / self.size.0 * 2.0 - 1.0;
         let ny = |v: f32| 1.0 - v / self.size.1 * 2.0;
         Quad {
@@ -441,6 +491,22 @@ impl<'a> Frame<'a> {
         let mut quad = self.quad(rect, [0.5 - u, 0.5 - v, 0.5 + u, 0.5 + v], [0; 3], 2);
         quad.color[3] = (strength * 255.0).round() as u8;
         self.picture = Some(quad);
+    }
+
+    /// A picture from `upload`, `level` halvings smaller than it is.
+    pub fn show(&mut self, picture: &wgpu::BindGroup, rect: Rect, level: f32) {
+        let (rect, uv) = self.cut(rect, [0.0, 0.0, 1.0, 1.0]);
+        let mut quad = self.quad(rect, uv, [255; 3], PICTURE | (self.pictures.len() as u32) << 16);
+        quad.shape[2] = level.max(0.0);
+        self.pictures.push(picture.clone());
+        self.over.push(quad);
+    }
+
+    pub fn logo(&mut self, x: f32, y: f32, px: f32) {
+        if let Some(g) = self.gpu.logo(px as u32) {
+            let quad = self.quad([x, y, g.w, g.h], g.uv, [0; 3], g.kind);
+            self.over.push(quad);
+        }
     }
 
     pub fn background(&mut self, rect: Rect, color: Rgb) {
@@ -482,7 +548,8 @@ impl<'a> Frame<'a> {
         self.under.push(quad);
     }
 
-    pub fn fade(&mut self, [x, y, w, h]: Rect, radius: f32, soft: f32, color: Rgb, alpha: u8) {
+    pub fn fade(&mut self, rect: Rect, radius: f32, soft: f32, color: Rgb, alpha: u8) {
+        let [x, y, w, h] = self.clip.map_or(rect, |clip| overlap(rect, clip));
         let mut quad = self.quad([x - soft, y - soft, w + 2.0 * soft, h + 2.0 * soft], [0.0; 4], color, 0);
         quad.shape = [w, h, radius, soft];
         quad.color[3] = alpha;
@@ -502,7 +569,7 @@ impl<'a> Frame<'a> {
     }
 
     fn advance(&self, c: char, font: UiFont, px: f32) -> f32 {
-        self.fonts.ui_advance(c, font, px).unwrap_or_else(|| self.fonts.cell(px, 1.0).w * wide(c) as f32)
+        self.fonts.ui_advance(c, font, px).unwrap_or_else(|| self.fonts.cell(px, 1.0).w * label_span(c) as f32)
     }
 
     pub fn label(&mut self, text: &str, (x, y): (f32, f32), font: UiFont, px: f32, color: Rgb, room: f32) -> f32 {
@@ -519,7 +586,7 @@ impl<'a> Frame<'a> {
                 self.gpu.ui_glyph(self.fonts, c, font, px)
             } else {
                 let cell = self.fonts.cell(px, 1.0);
-                self.gpu.glyph(self.fonts, c, Variant { bold: false, italic: false }, px, cell, wide(c))
+                self.gpu.glyph(self.fonts, c, Variant { bold: false, italic: false }, px, cell, label_span(c))
             };
             if let Some(g) = glyph {
                 let quad = self.quad([(at + g.left).round(), baseline + g.top, g.w, g.h], g.uv, color, g.kind);
@@ -619,11 +686,23 @@ impl<'a> Frame<'a> {
         self.base.append(&mut self.under);
         let hidden = self.recorded.map_or(0, |n| self.over.len() - n);
         self.base.append(&mut self.over);
-        Layers { private: self.base.len() - hidden, quads: self.base, base, picture }
+        Layers { private: self.base.len() - hidden, quads: self.base, base, picture, pictures: self.pictures }
     }
+}
+
+fn overlap([x, y, w, h]: Rect, clip: Rect) -> Rect {
+    let (left, top) = (x.max(clip[0]), y.max(clip[1]));
+    let (right, bottom) = ((x + w).min(clip[0] + clip[2]), (y + h).min(clip[1] + clip[3]));
+    [left, top, (right - left).max(0.0), (bottom - top).max(0.0)]
+}
+
+// Icons are as large as in the grid only where they have to fit into it.
+fn label_span(c: char) -> u32 {
+    if c >= '\u{f0000}' { 2 } else { wide(c) }
 }
 
 // Rough, only used outside the grid.
 pub fn wide(c: char) -> u32 {
-    if c < '\u{1100}' || ('\u{2000}'..'\u{2e80}').contains(&c) { 1 } else { 2 }
+    // The last two are for icons.
+    if matches!(c, ..'\u{1100}' | '\u{2000}'..'\u{2e80}' | '\u{e000}'..'\u{f900}' | '\u{f0000}'..) { 1 } else { 2 }
 }

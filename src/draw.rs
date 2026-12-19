@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
@@ -200,6 +202,35 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
             }
         }
         CursorShape::Hidden => {}
+    }
+}
+
+/// Marks what a search has found, and the link under the mouse.
+pub fn highlights<T>(
+    frame: &mut Frame,
+    pane: &Pane<T>,
+    found: &[(i32, Range<usize>, bool)],
+    link: &[(i32, Range<usize>)],
+    theme: &Theme,
+) {
+    let cell = frame.cell;
+    let place = |line: i32, range: &Range<usize>| {
+        let skip = pane.rows.iter().find(|r| r.line.0 == line)?.skip;
+        let start = range.start.max(skip);
+        let (x, y) = pane.place(line, start as f32, cell)?;
+        (start < range.end).then_some([x, y, (range.end - start) as f32 * cell.w, cell.h])
+    };
+    for (line, range, current) in found {
+        if let Some(rect) = place(*line, range) {
+            let strength = if *current { 0.55 } else { 0.28 };
+            frame.background(rect, crate::theme::mix(theme.bg, theme.ansi[3], strength));
+        }
+    }
+    for (line, range) in link {
+        if let Some([x, y, w, _]) = place(*line, range) {
+            let top = (y + cell.baseline + 2.0 * cell.stroke).min(y + cell.h - cell.stroke);
+            frame.fill([x, top, w, cell.stroke], 0.0, theme.accent);
+        }
     }
 }
 

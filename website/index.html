@@ -30,7 +30,7 @@
   </div>
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="demo.png">
-    <img class="demo" src="demo.gif" width="1000" height="600" alt="Typing, deleting and running commands in ffs, with letters that dissolve and turn to dust, and a switch to a dark theme">
+    <img class="demo" src="demo.gif" width="1000" height="600" alt="Typing and running commands in ffs, with letters that dissolve and turn to dust, a Markdown file next to the shell, and a search in the output">
   </picture>
 
   <h2>What it does</h2>
@@ -40,6 +40,12 @@
   <p>Each command shows its run time and exit code. Jump between them, copy the output, or fold it away. Works with oh-my-posh, oh-my-zsh and starship.</p>
   <h3>A prompt that is already there</h3>
   <p>ffs keeps one shell started, so new tabs and windows open with their prompt. <code>ffs why-slow</code> shows which lines of your profile cost the time.</p>
+  <h3>Links and files, right here</h3>
+  <p><kbd>Ctrl</kbd>+click an address or a file name and it opens next to the shell: web pages, PDFs, pictures, Markdown, source code. The preview follows every change of the file. On Linux, web pages and PDFs open in your own programs.</p>
+  <h3>Agents know about it</h3>
+  <p>After <code>ffs agents on</code>, Claude Code, Codex and Gemini CLI can show you a document, a picture or a page on localhost next to the conversation.</p>
+  <h3>Search</h3>
+  <p><kbd>Ctrl+Shift+F</kbd> finds text in all the output there is, with regular expressions if you like, and copies every line that matches.</p>
   <h3>Suggestions</h3>
   <p>Commands you ran before appear as you type, those of the current folder first. <kbd>Ctrl+Space</kbd> lists commands and files.</p>
 
@@ -63,7 +69,9 @@
     <tr><td><kbd>Ctrl+,</kbd></td><td>settings</td></tr>
     <tr><td><kbd>Ctrl+Space</kbd></td><td>suggest commands and files</td></tr>
     <tr><td><kbd>Ctrl+Shift+T</kbd> <kbd>Ctrl+Shift+N</kbd></td><td>new tab, new window</td></tr>
-    <tr><td><kbd>Ctrl+Shift+D</kbd> <kbd>Ctrl+Shift+J</kbd></td><td>split, other half</td></tr>
+    <tr><td><kbd>Ctrl+Shift+F</kbd></td><td>search the output</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+click</td><td>look at a link or file next to the shell</td></tr>
+    <tr><td><kbd>Ctrl+Shift+D</kbd> <kbd>Ctrl+Shift+S</kbd></td><td>split to the right, down</td></tr>
     <tr><td><kbd>Ctrl+Shift+Up</kbd> <kbd>Ctrl+Shift+Down</kbd></td><td>previous, next command</td></tr>
     <tr><td><kbd>Ctrl+Shift+O</kbd> <kbd>Ctrl+Shift+E</kbd></td><td>copy output, fold output</td></tr>
     <tr><td><kbd>Ctrl+Shift+M</kbd></td><td>start or stop recording</td></tr>
@@ -83,7 +91,8 @@ ffs size 18                  larger text reads better in a video</code></pre>
 
   <h2 id="settings">Settings</h2>
   <p>Use the panel, the command line or <code>ffs.toml</code>. Open windows follow at once.</p>
-<pre><code>ffs theme dracula            52 themes
+<pre><code>ffs theme dracula            52 themes, ffs-light is the bright one
+ffs default-terminal on      programs and scripts open in ffs, on Windows 11
 ffs typing particles         glitch, blink, blur, spring, tracking
 ffs backspace dissolve
 ffs font "Fira Code" 14

@@ -1,0 +1,37 @@
+{
+  "name": "defaultTheme",
+  "dark": {
+    "bg": "#08161b",
+    "fg": "#e0eaee",
+    "dim": "#79909a",
+    "selection": "#06454f",
+    "accent": "#4fe6ee",
+    "ansi": {
+      "black": "#27383f",
+      "red": "#fc7a73",
+      "green": "#70dd84",
+      "yellow": "#f1c961",
+      "blue": "#81aaf7",
+      "magenta": "#e38fdb",
+      "cyan": "#4fe6ee",
+      "white": "#bac6cb"
+    }
+  },
+  "light": {
+    "bg": "#ffffff",
+    "fg": "#0e222a",
+    "dim": "#5c737c",
+    "selection": "#bfebf0",
+    "accent": "#036e77",
+    "ansi": {
+      "black": "#0e222a",
+      "red": "#c51e21",
+      "green": "#1d7635",
+      "yellow": "#8a6004",
+      "blue": "#285cc2",
+      "magenta": "#9e2d98",
+      "cyan": "#036e77",
+      "white": "#5c737c"
+    }
+  }
+}

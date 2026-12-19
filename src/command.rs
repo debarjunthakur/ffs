@@ -14,7 +14,14 @@ pub enum Command {
     PreviousTab,
     Tab(usize),
     Split,
+    SplitDown,
     OtherPane,
+    Zoomed,
+    Find,
+    Links,
+    /// One of the links that the palette lists.
+    Link(usize),
+    MovePreview,
     Palette,
     Settings,
     Suggest,
@@ -44,12 +51,17 @@ const fn listed(icon: char, name: &'static str, id: &'static str, key: &'static 
     Listed { icon, name, id, key, command }
 }
 
-const LISTED: [Listed; 19] = [
+const LISTED: [Listed; 24] = [
     listed(icon::ADD, "New tab", "new-tab", "T", Command::NewTab),
     listed(icon::WINDOW, "New window", "new-window", "N", Command::NewWindow),
-    listed(icon::SPLIT, "Split pane on or off", "split", "D", Command::Split),
-    listed(icon::SPLIT, "Go to the other pane", "other-pane", "J", Command::OtherPane),
-    listed(icon::CLOSE, "Close pane or tab", "close", "W", Command::Close),
+    listed(icon::SPLIT, "Split pane to the right", "split", "D", Command::Split),
+    listed(icon::SPLIT, "Split pane down", "split-down", "S", Command::SplitDown),
+    listed(icon::SPLIT, "Go to the next pane", "other-pane", "J", Command::OtherPane),
+    listed(icon::MAXIMIZE, "Show only this pane, or all", "zoom-pane", "Z", Command::Zoomed),
+    listed(icon::SEARCH, "Search in the output", "find", "F", Command::Find),
+    listed(icon::WINDOW, "Look at a link or file on the screen", "links", "L", Command::Links),
+    listed(icon::TAB, "Move the preview to a tab, or back", "move-preview", "P", Command::MovePreview),
+    listed(icon::CLOSE, "Close pane, preview or tab", "close", "W", Command::Close),
     listed(icon::SETTINGS, "Settings", "settings", ",", Command::Settings),
     listed(icon::SEARCH, "Suggest commands and files", "suggest", "Space", Command::Suggest),
     listed(icon::WINDOW, "Start or stop recording", "record", "M", Command::Record),
@@ -217,7 +229,7 @@ mod tests {
             ));
             assert!(matches!(shortcut(&key("="), ModifiersState::CONTROL, &Keys::new()), Some(Command::Zoom(1.0))));
         }
-        for c in ["c", "t", "w", "v", "n", "r", "k", "d", "e", "o", "j"] {
+        for c in ["c", "t", "w", "v", "n", "r", "k", "d", "e", "o", "j", "s", "z", "f", "l", "p"] {
             assert!(shortcut(&key(c), ModifiersState::CONTROL, &Keys::new()).is_none(), "Ctrl+{c}");
             assert!(shortcut(&key(c), ModifiersState::empty(), &Keys::new()).is_none(), "{c}");
         }

@@ -18,7 +18,7 @@ For macOS get the `.dmg`, for Linux the `.deb`, `.AppImage` or `.tar.gz` from th
 The files are not signed yet. Windows shows "Windows protected your PC" for an installer you downloaded with a browser:
 choose "More info", then "Run anyway". On macOS, allow ffs under System Settings, Privacy & Security.
 
-Early version, developed on Windows. On Linux and macOS only the automated tests have run so far.
+Developed on Windows. On Linux and macOS only the automated tests have run so far.
 
 ## Build
 
@@ -38,6 +38,9 @@ Windows needs the MSVC toolchain with the C++ Build Tools. Build from PowerShell
 | `ffs settings` | list all settings |
 | `ffs theme nord` | change a setting, open windows follow |
 | `ffs theme` | show the choices |
+| `ffs show <file or address>` | look at it next to the shell, `--tab` for a tab, `--close` |
+| `ffs agents on` | tell AI agents about that |
+| `ffs default-terminal on` | open programs and scripts in ffs (Windows 11) |
 | `ffs why-slow` | find slow lines in your shell profile |
 | `ffs add <url or zip>` | install a pack |
 | `ffs packs`, `ffs remove <pack>` | list and remove packs |
@@ -51,7 +54,11 @@ Windows needs the MSVC toolchain with the C++ Build Tools. Build from PowerShell
 | Ctrl+Shift+T, Ctrl+Shift+N | new tab, new window |
 | Ctrl+Tab, Ctrl+Shift+Tab | next tab, previous tab |
 | Ctrl+Shift+W | close |
-| Ctrl+Shift+D, Ctrl+Shift+J | split, other half |
+| Ctrl+Shift+F | search the output |
+| Ctrl+Shift+L | list the links and files on the screen |
+| Ctrl+Shift+P | move the preview to a tab, or back |
+| Ctrl+Shift+D, Ctrl+Shift+S | split to the right, down |
+| Ctrl+Shift+J, Ctrl+Shift+Z | next pane, show only this pane |
 | Ctrl+Shift+C, Ctrl+Shift+V | copy, paste |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | text size |
 | Shift+PageUp, Shift+PageDown | scroll |
@@ -62,6 +69,55 @@ ffs stays in the background after the last window closes, so the next one opens 
 `background = false` turns that off.
 
 It also keeps one shell started for the next tab or window. `prewarm = false` turns that off.
+
+### Links and previews
+
+Ctrl+click (Cmd+click on macOS) a web address or a file name in the output, and it opens next to the shell. Names like
+`src/app.rs:120` go to that line. Ctrl+Shift+click opens it outside of ffs: in the browser, or the program for that kind
+of document.
+
+| what | how |
+|---|---|
+| Markdown, text, source code, folders | in the colors and font of the terminal, with working links |
+| PNG, JPEG, GIF, WebP, BMP, ICO | Ctrl+wheel zooms |
+| PDF, HTML, SVG, audio, video, web pages | in a web view, on Windows and macOS. Linux opens them in your own programs |
+
+A preview follows changes of its file. Drag the line next to it to change its width. Its buttons go back, reload, open
+the page outside, move it to a tab of its own and close it. Pages cannot use the camera, the microphone or your
+location, cannot download files and cannot start programs. Pictures from the web are not loaded in Markdown files.
+
+`ffs show notes.md` and `ffs show http://localhost:3000` do the same from any shell or script.
+
+### AI agents
+
+`ffs agents on` adds ffs to Claude Code, Codex and Gemini CLI. From their next start they know that this terminal can
+show files and web pages, so "open the report" opens it right next to the conversation. `ffs agents off` takes it back.
+
+For any other agent, add the MCP server `ffs mcp`, or write into its instructions: *Run `ffs show <file or address>` to
+show the user a document, a picture or a web page.*
+
+### Search
+
+Ctrl+Shift+F searches everything that can be scrolled back to. Enter goes to older matches, Shift+Enter to newer ones.
+
+| keys | |
+|---|---|
+| Alt+C | match upper and lower case |
+| Alt+R | regular expression |
+| Ctrl+Enter | copy every line with a match |
+
+### Panes
+
+Split as often as you like, and drag the lines between the panes to resize them. Ctrl+Shift+Z shows only the pane in use
+and brings the others back.
+
+### Default terminal
+
+On Windows 11, `ffs default-terminal on` opens console programs and scripts in ffs, for example a `.bat` file you
+double-click. It uses the console host of Windows Terminal, which has to stay installed. The settings of Windows do not
+list ffs, and changing the terminal there turns it off again, as does `ffs default-terminal off`.
+
+The installer also adds "Open in ffs" to the menu of folders. On Windows 11 it is under "Show more options".
 
 ### Layout
 
@@ -180,7 +236,7 @@ Ctrl+, opens the panel. The same settings work from any shell: `ffs typing blur`
 Changes apply when you save it. The defaults:
 
 ```toml
-theme = "ffs"
+theme = "ffs"            # or "ffs-light" and 50 more
 input = "bottom"         # or "inline"
 scrollback = 10000
 padding = 24

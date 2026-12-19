@@ -48,6 +48,11 @@ pub fn load(wallpaper: &Wallpaper, theme: &Theme) -> Result<RgbaImage, String> {
     })
 }
 
+pub fn logo(px: u32) -> RgbaImage {
+    let picture = image::load_from_memory(include_bytes!("../public/ffs-256.png")).expect("our own picture");
+    picture.resize_exact(px, px, FilterType::Lanczos3).into_rgba8()
+}
+
 const COLUMNS: u32 = 160;
 const CELL: (u32, u32) = (12, 16);
 

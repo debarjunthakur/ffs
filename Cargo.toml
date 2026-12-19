@@ -1,6 +1,6 @@
 [package]
 name = "ffs"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2024"
 description = "A fast, animated terminal"
 license = "GPL-3.0-or-later"
@@ -31,20 +31,29 @@ swash = "0.2.11"
 toml = "1.2.3"
 wgpu = "30"
 winit = "0.30.13"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico"] }
 toml_edit = "0.25.22"
 rfd = "0.18.0"
 gif = "0.14.2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+serde_json = "1"
+regex = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
+wry = "0.58"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Environment",
-    "Win32_System_Registry", "Win32_System_Threading", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry", "Win32_System_Threading", "Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Pipes", "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
+windows-core = "0.62"
 
 [build-dependencies]
 winresource = "0.1"
@@ -56,7 +65,7 @@ depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libxcursor1, libxi6, libvul
 assets = [
     ["target/release/ffs", "usr/bin/", "755"],
     ["packaging/linux/ffs.desktop", "usr/share/applications/", "644"],
-    ["assets/icon/ffs-256.png", "usr/share/icons/hicolor/256x256/apps/ffs.png", "644"],
+    ["public/ffs-256.png", "usr/share/icons/hicolor/256x256/apps/ffs.png", "644"],
     ["README.md", "usr/share/doc/ffs/", "644"],
 ]
 

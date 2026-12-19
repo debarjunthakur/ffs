@@ -49,53 +49,25 @@ impl Theme {
     }
 
     pub fn ui(&self) -> Ui {
-        match self.name {
-            "ffs" => Ui {
-                bar: [240, 245, 236],
-                raised: [234, 239, 230],
-                hover: [228, 234, 225],
-                back: [246, 251, 242],
-                pressed: [218, 230, 215],
-                muted: [63, 73, 63],
-                line: mix(self.bg, [190, 202, 188], 0.5),
-                on_accent: [255, 255, 255],
-                alert: [172, 52, 0],
-                danger: [147, 0, 10],
-                danger_bg: [255, 218, 214],
-            },
-            "ffsdark" => Ui {
-                bar: [24, 29, 23],
-                raised: [27, 33, 27],
-                hover: [38, 43, 38],
-                back: [15, 21, 16],
-                pressed: [63, 73, 63],
-                muted: [190, 202, 188],
-                line: mix(self.bg, [63, 73, 63], 0.6),
-                on_accent: [0, 57, 22],
-                alert: [255, 181, 157],
-                danger: [255, 218, 214],
-                danger_bg: [147, 0, 10],
-            },
-            _ => {
-                let up = |amount| mix(self.bg, self.fg, amount);
-                Ui {
-                    bar: up(0.05),
-                    raised: up(0.1),
-                    hover: up(0.16),
-                    back: up(0.03),
-                    pressed: up(0.22),
-                    muted: up(0.7),
-                    line: up(0.14),
-                    on_accent: self.text_on(self.accent),
-                    alert: self.ansi[3],
-                    danger: self.ansi[1],
-                    danger_bg: mix(self.bg, self.ansi[1], 0.25),
-                }
-            }
+        let up = |amount| mix(self.bg, self.fg, amount);
+        Ui {
+            bar: up(0.05),
+            raised: up(0.1),
+            hover: up(0.16),
+            back: up(0.03),
+            pressed: up(0.22),
+            muted: up(0.7),
+            line: up(0.14),
+            on_accent: self.text_on(self.accent),
+            alert: self.ansi[3],
+            danger: self.ansi[1],
+            danger_bg: mix(self.bg, self.ansi[1], 0.25),
         }
     }
 
     pub fn find(name: &str) -> Option<&'static Theme> {
+        // The name of our dark theme before 1.0.
+        let name = if name == "ffsdark" { "ffs" } else { name };
         THEMES.iter().find(|t| t.name == name).or_else(|| crate::packs::themes().into_iter().find(|t| t.name == name))
     }
 
@@ -116,10 +88,10 @@ impl Theme {
 
 #[rustfmt::skip]
 pub static THEMES: &[Theme] = &[
-    Theme { name: "ffs", bg: [255, 255, 255], fg: [24, 29, 23], dim: [111, 122, 110], selection: [200, 225, 203], accent: [0, 101, 44],
-        ansi: [[24, 29, 23], [186, 26, 26], [0, 101, 44], [172, 52, 0], [47, 111, 191], [151, 52, 74], [0, 105, 110], [111, 122, 110]] },
-    Theme { name: "ffsdark", bg: [10, 15, 10], fg: [223, 228, 219], dim: [136, 148, 135], selection: [49, 69, 52], accent: [121, 219, 141],
-        ansi: [[49, 54, 48], [255, 180, 171], [121, 219, 141], [255, 181, 157], [148, 190, 245], [255, 178, 189], [130, 213, 218], [190, 202, 188]] },
+    Theme { name: "ffs", bg: [8, 22, 27], fg: [224, 234, 238], dim: [121, 144, 154], selection: [6, 69, 79], accent: [79, 230, 238],
+        ansi: [[39, 56, 63], [252, 122, 115], [112, 221, 132], [241, 201, 97], [129, 170, 247], [227, 143, 219], [79, 230, 238], [186, 198, 203]] },
+    Theme { name: "ffs-light", bg: [255, 255, 255], fg: [14, 34, 42], dim: [92, 115, 124], selection: [191, 235, 240], accent: [3, 110, 119],
+        ansi: [[14, 34, 42], [197, 30, 33], [29, 118, 53], [138, 96, 4], [40, 92, 194], [158, 45, 152], [3, 110, 119], [92, 115, 124]] },
     Theme { name: "tornedo", bg: [14, 14, 17], fg: [232, 232, 234], dim: [143, 114, 37], selection: [58, 51, 32], accent: [242, 193, 78],
         ansi: [[38, 38, 46], [217, 106, 95], [127, 191, 127], [242, 193, 78], [111, 159, 216], [169, 140, 196], [95, 176, 192], [232, 232, 234]] },
     Theme { name: "mocha", bg: [30, 30, 46], fg: [205, 214, 244], dim: [127, 132, 156], selection: [69, 71, 90], accent: [249, 226, 175],
