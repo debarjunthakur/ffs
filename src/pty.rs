@@ -59,6 +59,7 @@ pub fn spawn<T: EventListener + Send + 'static>(
     let (tx, rx) = channel();
     let poller = Arc::new(Poller::new()?);
     let handle = Handle { tx, poller: poller.clone() };
+    #[cfg_attr(not(windows), allow(clippy::infallible_destructuring_match))]
     let pty = match source {
         Source::Shell(pty) => pty,
         #[cfg(windows)]
