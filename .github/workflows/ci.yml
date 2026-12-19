@@ -28,7 +28,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb zsh mesa-vulkan-drivers libxkbcommon-x11-0 libxcursor1 libxi6
+          sudo apt-get install -y xvfb zsh fish mesa-vulkan-drivers libxkbcommon-x11-0 libxcursor1 libxi6
+          touch ~/.zshrc
           cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -38,6 +39,6 @@ jobs:
         run: |
           case $RUNNER_OS in
             Windows) test/smoke.sh target/debug/ffs.exe ;;
-            Linux) for shell in bash zsh; do SHELL=/usr/bin/$shell xvfb-run -a test/smoke.sh target/debug/ffs; done ;;
+            Linux) for shell in bash zsh fish; do SHELL=/usr/bin/$shell xvfb-run -a test/smoke.sh target/debug/ffs || exit 1; done ;;
             macOS) test/smoke.sh target/debug/ffs ;;
           esac
