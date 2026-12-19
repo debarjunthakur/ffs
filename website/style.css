@@ -23,6 +23,8 @@ header img { width: 26px; height: 26px; }
 h1 { margin: 72px 0 12px; font-size: clamp(34px, 6vw, 56px); line-height: 1.08; letter-spacing: -.025em; font-weight: 600; max-width: 14ch; }
 h2 { margin: 72px 0 16px; font-size: 26px; letter-spacing: -.01em; font-weight: 600; }
 h3 { margin: 32px 0 4px; font-size: 17px; font-weight: 600; }
+ol { max-width: 66ch; margin: 0 0 16px; padding-left: 24px; }
+li { margin-bottom: 6px; }
 p { max-width: 66ch; margin: 0 0 16px; }
 .lead { color: var(--muted); font-size: 19px; max-width: 52ch; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 40px; }

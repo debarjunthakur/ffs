@@ -55,6 +55,13 @@ ffs stays in the background after the last window closes, so the next one opens 
 
 It also keeps one shell started for the next tab or window. `prewarm = false` turns that off.
 
+### Layout
+
+The shell, folder and branch are at the top, commands and their output in the middle, and you type in the box at the
+bottom. Full-screen programs like vim get the whole pane. This layout hides your shell's
+own prompt, oh-my-posh and the like too. `ffs input inline` brings it back, and you type after it as usual. Shells that
+are not listed below always work that way.
+
 ### Command blocks
 
 Every command shows its run time and exit code. Needs PowerShell, bash 4.4, zsh or fish, and works with oh-my-posh,
@@ -80,7 +87,23 @@ Commands are kept in `history.txt` in the data folder. Those that start with a s
 
 ### Recording
 
-Ctrl+Shift+M records the window to a GIF in your videos folder. `ffs recording mp4` switches to MP4, which needs `ffmpeg`.
+ffs records itself, no screen recorder needed. Every frame comes straight from the GPU with all effects, and other
+windows, notifications and the desktop are never in the picture.
+
+1. Give the window the size the video should have. A recording ends when the size changes.
+2. Press Ctrl+Shift+M, or choose "Start or stop recording" in the command palette. A red sign at the bottom shows the
+   time. It is not part of the recording.
+3. Press Ctrl+Shift+M again. ffs shows where the file is: `ffs-1.gif`, `ffs-2.gif` and so on in your videos folder.
+
+| | |
+|---|---|
+| `ffs recording mp4` | record MP4, smaller and with all colors. Needs [ffmpeg](https://ffmpeg.org/download.html) on the PATH |
+| `ffs recording gif` | back to GIF, which needs nothing |
+| `folder = "~/clips"` under `[recording]` in `ffs.toml` | save somewhere else |
+| `record = "F9"` under `[keys]` in `ffs.toml` | another shortcut |
+
+For a good recording, use larger text (`ffs size 18`) and a window of about 1000 by 600 pixels. See-through windows are
+solid while they are recorded.
 
 ### Animations
 
@@ -150,6 +173,7 @@ Changes apply when you save it. The defaults:
 
 ```toml
 theme = "ffs"
+input = "bottom"         # or "inline"
 scrollback = 10000
 padding = 24
 background = true
