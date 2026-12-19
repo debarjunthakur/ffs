@@ -64,7 +64,21 @@ pub struct Row {
     pub block: Option<u32>,
     pub head: bool,
     pub hidden: usize,
+    /// Columns that are not drawn, and how far the others move.
+    pub skip: usize,
+    pub shift: i32,
+    /// Pixels below the top of the pane's text.
+    pub y: f32,
 }
+
+impl Row {
+    fn new(line: i32, block: Option<u32>) -> Self {
+        Self { line: Line(line), block, head: false, hidden: 0, skip: 0, shift: 0, y: 0.0 }
+    }
+}
+
+/// The tallest the input box gets, in lines.
+const INPUT: usize = 12;
 
 impl Blocks {
     pub fn get(&self, id: u32) -> Option<&Block> {
@@ -172,7 +186,7 @@ impl Blocks {
     pub fn rows<T: EventListener>(&self, term: &Term<T>) -> Vec<Row> {
         let (grid, screen) = (term.grid(), term.screen_lines());
         let bottom = screen as i32 - 1 - grid.display_offset() as i32;
-        let row = |line, block| Row { line: Line(line), block, head: false, hidden: 0 };
+        let row = Row::new;
         if self.list.is_empty() || term.mode().contains(TermMode::ALT_SCREEN) {
             return (bottom + 1 - screen as i32..=bottom).map(|line| row(line, None)).collect();
         }
@@ -208,6 +222,98 @@ impl Blocks {
         rows.truncate(screen);
         rows.reverse();
         rows
+    }
+
+    /// For the layout with an input box: commands and their output without prompts, then what is being typed.
+    /// Also returns where the second part starts.
+    pub fn boxed_rows<T: EventListener>(&self, term: &Term<T>) -> (Vec<Row>, usize) {
+        let (grid, screen, columns) = (term.grid(), term.screen_lines() as i32, term.columns());
+        let (top, cursor) = (grid.topmost_line().0, grid.cursor.point.line.0);
+        let blank = |line: i32| grid[Line(line)].into_iter().all(|cell| cell.c == ' ');
+        let prompt_end = |line: i32| {
+            let row = &grid[Line(line)];
+            let last = (0..columns).rev().find(|&c| is_prompt(&row[Column(c)]))?;
+            // ConPTY moves the cursor instead of printing the space at the end of a prompt.
+            let gap = last + 2 < columns && row[Column(last)].c != ' ' && row[Column(last + 1)].c == ' ';
+            let typed = line != cursor || grid.cursor.point.column.0 > last + 1;
+            Some(last + 1 + (gap && typed) as usize)
+        };
+        let mut end = (0..screen).rev().find(|&line| !blank(line)).unwrap_or(-1);
+        if self.running() {
+            end = end.max(cursor);
+        }
+
+        let mut input = Vec::new();
+        if matches!(self.phase, Phase::Prompt | Phase::Input) {
+            let ours = |line: i32| link(grid, Line(line)) == Some(('p', self.current));
+            let last = (top..=cursor).rev().take(screen as usize).find(|&line| ours(line));
+            let start = last.unwrap_or(cursor);
+            let used = end.max(cursor);
+            end = (top..start).rev().find(|&line| !ours(line)).unwrap_or(top - 1);
+            let most = INPUT.min(screen as usize / 2).max(1) as i32;
+            let first = if cursor < start + most { start } else { cursor + 1 - most };
+            input.extend((first..=used.min(first + most - 1)).map(|line| {
+                let skip = if line == start { prompt_end(line).unwrap_or(0) } else { 0 };
+                let shift = if skip > 0 { 2 - skip as i32 } else { 0 };
+                Row { skip, shift, ..Row::new(line, None) }
+            }));
+        }
+
+        // Bottom up: a block is identified by the prompt above its output.
+        let room = screen as usize + 1 - input.len().max(1);
+        let (mut rows, mut output) = (Vec::new(), Vec::new());
+        let (mut hidden, mut edge) = (0, grid.display_offset() == 0);
+        for line in (top..=end - grid.display_offset() as i32).rev() {
+            if rows.len() >= room {
+                break;
+            }
+            let Some((kind, id)) = link(grid, Line(line)) else {
+                if !(edge && blank(line) && !(self.running() && line == cursor)) {
+                    edge = false;
+                    output.push(Row::new(line, None));
+                }
+                continue;
+            };
+            edge = true;
+            if self.get(id).is_some_and(|b| b.collapsed) {
+                hidden = output.len();
+            } else {
+                rows.extend(output.iter().map(|row| Row { block: Some(id), ..*row }));
+            }
+            output.clear();
+            let typed_below = rows.last().is_some_and(|r| r.block == Some(id) && link(grid, r.line) == Some(('i', id)));
+            if kind != 'p' {
+                rows.push(Row::new(line, Some(id)));
+                continue;
+            }
+            let skip = prompt_end(line).unwrap_or(0);
+            let typed = (skip..columns).any(|c| grid[Line(line)][Column(c)].c != ' ');
+            let last = line + 1 >= screen || link(grid, Line(line + 1)) != Some(('p', id));
+            let hidden = if last { std::mem::take(&mut hidden) } else { 0 };
+            if last && typed {
+                rows.push(Row { head: true, hidden, skip, shift: -(skip as i32), ..Row::new(line, Some(id)) });
+            } else if last && typed_below {
+                let row = rows.last_mut().expect("checked above");
+                (row.head, row.hidden) = (true, hidden);
+            }
+        }
+        rows.extend(output);
+        rows.truncate(room);
+        rows.reverse();
+        let first = rows.len();
+        rows.append(&mut input);
+        (rows, first)
+    }
+
+    /// The command that runs now, and since when.
+    pub fn current(&self) -> Option<(&str, Instant)> {
+        let block = self.get(self.current).filter(|b| b.running())?;
+        Some((&block.command, block.started?))
+    }
+
+    /// No prompt has come yet.
+    pub fn starting(&self) -> bool {
+        self.list.is_empty()
     }
 
     pub fn jump<T: EventListener>(&mut self, term: &mut Term<T>, down: bool) {
@@ -414,6 +520,53 @@ mod tests {
         assert_eq!(s.blocks.output(&s.term, 2), None);
         let heads: Vec<_> = s.blocks.rows(&s.term).iter().map(|r| (r.block, r.head)).take(5).collect();
         assert_eq!(heads, [(Some(1), true), (Some(1), false), (Some(1), false), (Some(2), true), (Some(3), true)]);
+    }
+
+    /// Output and input as they are drawn, with `*` before the first line of a block.
+    fn boxed(s: &Shell) -> (Vec<String>, Vec<String>) {
+        let (rows, first) = s.blocks.boxed_rows(&s.term);
+        let text = |r: &Row| {
+            let cells = (r.skip..s.term.columns()).map(|c| s.term.grid()[r.line][Column(c)].c);
+            format!("{}{}", if r.head { "*" } else { "" }, cells.collect::<String>().trim_end())
+        };
+        (rows[..first].iter().map(text).collect(), rows[first..].iter().map(text).collect())
+    }
+
+    #[test]
+    fn output_and_input_are_apart_and_without_prompts() {
+        let mut s = Shell::new(20, 8);
+        // A prompt of two lines, with an empty one before it.
+        let prompt = "\x1b]133;A\x07\r\nme in ~/code\r\n$ \x1b]133;B\x07";
+        s.print(&format!("{prompt}ls\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;0\x07"));
+        s.print(&format!("{prompt}git st"));
+        assert_eq!(boxed(&s), (vec!["*ls".into(), "one".into(), "two".into()], vec!["git st".into()]));
+        // A menu of the shell below the input belongs to it.
+        s.print("\r\nstash status");
+        assert_eq!(boxed(&s).1, ["git st", "stash status"]);
+
+        // While it runs, a command is output, with the line the cursor is on.
+        s.print("\r\x1b[1A\x1b[2C\r\n\x1b[K\x1b]133;C\x07");
+        let (output, input) = boxed(&s);
+        assert_eq!((output.last().unwrap().as_str(), input.len()), ("", 0));
+        assert_eq!(s.blocks.current().unwrap().0, "git st");
+    }
+
+    #[test]
+    fn boxed_output_can_be_scrolled_to_its_start() {
+        let mut s = Shell::new(20, 5);
+        for i in 0..9 {
+            s.run(&format!("echo {i}"), &format!("{i}\r\n"), 0);
+        }
+        s.run("", "", 0);
+        s.print("\x1b]133;A\x07$ \x1b]133;B\x07");
+        assert_eq!(boxed(&s).0.last().unwrap(), "8");
+        assert_eq!(boxed(&s).0.len(), 5);
+        s.term.scroll_display(Scroll::Top);
+        assert_eq!(boxed(&s).0[0], "*echo 0");
+        s.term.scroll_display(Scroll::Bottom);
+        s.blocks.toggle_collapsed(9);
+        let (rows, first) = s.blocks.boxed_rows(&s.term);
+        assert_eq!((rows[first - 1].head, rows[first - 1].hidden), (true, 1));
     }
 
     #[test]

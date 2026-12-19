@@ -10,10 +10,19 @@ use crate::record::Recording;
 use crate::theme::{THEMES, Theme};
 use crate::wallpaper::Wallpaper;
 
+/// Where commands are typed: in a box of their own, or after the prompt of the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Input {
+    Bottom,
+    Inline,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub theme: String,
+    pub input: Input,
     pub scrollback: usize,
     pub padding: f32,
     pub background: bool,
@@ -52,6 +61,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: "ffs".into(),
+            input: Input::Bottom,
             scrollback: 10_000,
             padding: 24.0,
             background: true,
@@ -138,6 +148,10 @@ impl Config {
         }
         crate::settings::check_keys(&config.keys)?;
         Ok(config)
+    }
+
+    pub fn boxed(&self) -> bool {
+        self.input == Input::Bottom && self.shell_integration
     }
 
     pub fn theme(&self) -> &'static Theme {

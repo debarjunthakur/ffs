@@ -107,6 +107,11 @@ fn fragment(in: Pixel) -> @location(0) vec4<f32> {
             let far = length(in.from_center) / in.shape.z;
             return vec4<f32>(in.color.rgb, in.color.a * min(texel.a * 1.5, 1.0) * exp(-far * far));
         }
+        case 4u: {
+            let outer = coverage(in.from_center, vec4<f32>(in.shape.xyz, 0.0));
+            let inside = vec4<f32>(in.shape.xy - 2.0 * in.shape.w, max(in.shape.z - in.shape.w, 0.0), 0.0);
+            return vec4<f32>(in.color.rgb, in.color.a * (outer - coverage(in.from_center, inside)));
+        }
         default: { return vec4<f32>(texel.rgb, texel.a * in.color.a); }
     }
 }

@@ -11,6 +11,7 @@ use crate::font::{PLAIN, UiFont, Variant};
 use crate::fx::{Effects, Light, Screen, Shown};
 use crate::gpu::{Frame, Rect, wide};
 use crate::theme::{Rgb, Theme, Ui};
+use crate::ui;
 
 pub fn table_color(i: usize, changed: &Colors, theme: &Theme) -> Rgb {
     const BG: usize = NamedColor::Background as usize;
@@ -47,12 +48,51 @@ pub struct Pane<'a, T> {
     pub rows: &'a [Row],
     pub area: Rect,
     pub at: (f32, f32),
+    /// The frames around the output and the input, if there are any.
+    pub boxes: Option<[Rect; 2]>,
     pub active: bool,
     pub focused: bool,
     pub cursor_on: bool,
     pub preedit: &'a str,
     pub fx: &'a Effects,
     pub scale: f32,
+}
+
+impl<T> Pane<'_, T> {
+    /// The top left corner of a cell, if its line is on screen.
+    fn place(&self, line: i32, column: f32, cell: crate::font::Cell) -> Option<(f32, f32)> {
+        let row = self.rows.iter().find(|r| r.line.0 == line)?;
+        Some((self.at.0 + (column + row.shift as f32) * cell.w, self.at.1 + row.y))
+    }
+}
+
+/// What the input box says when there is nothing in it.
+pub enum Hint {
+    None,
+    Muted(String),
+    Running(String),
+}
+
+pub fn boxes<T>(frame: &mut Frame, pane: &Pane<T>, hint: &Hint, theme: &Theme, ui: &Ui) {
+    let Some([output, input]) = pane.boxes else { return };
+    let (s, cell) = (pane.scale, frame.cell);
+    let thin = s.round().max(1.0);
+    frame.outline(output, 10.0 * s, thin, ui.line);
+    let (width, color) = if pane.active { ((1.5 * s).round(), theme.accent) } else { (thin, ui.line) };
+    frame.outline(input, 10.0 * s, width, color);
+    let y = input[1] + (ui::BOX_INSIDE * s).round();
+    let mid = y + cell.h / 2.0;
+    if let Hint::Running(_) = hint {
+        frame.fill([pane.at.0, mid - 4.0 * s, 8.0 * s, 8.0 * s], 4.0 * s, theme.accent);
+    } else {
+        let color = if pane.active { theme.accent } else { ui.muted };
+        frame.char('>', pane.at.0, y, color, Variant { bold: true, italic: false }, 1);
+    }
+    if let Hint::Muted(text) | Hint::Running(text) = hint {
+        let x = pane.at.0 + 2.0 * cell.w + if matches!(hint, Hint::Muted(_)) { cell.w * 1.5 } else { 0.0 };
+        let room = input[0] + input[2] - x - ui::BOX_SIDE * s;
+        frame.label(text, (x, mid), UiFont::Medium, 13.0 * s, ui.muted, room);
+    }
 }
 
 pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &Theme, ui: &Ui) {
@@ -62,10 +102,10 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
     let default_bg = table_color(NamedColor::Background as usize, colors, theme);
     let own_bg = default_bg == theme.bg;
     frame.base(area, if own_bg && !pane.active { ui.back } else { default_bg });
-    let y_of = |i: usize| at.1 + i as f32 * cell.h;
-    for (i, row) in rows.iter().enumerate() {
+    let [left, _, width, _] = pane.boxes.map_or(area, |b| b[0]);
+    for row in rows {
         if row.block.is_some() && row.block == blocks.selected {
-            frame.background([area[0], y_of(i), area[2], cell.h], ui.raised);
+            frame.background([left + 1.0, at.1 + row.y, width - 2.0, cell.h], ui.raised);
         }
     }
 
@@ -80,13 +120,13 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
     let history = term.history_size();
     let mut moving = pane.fx.letters(history);
 
-    for (i, row) in rows.iter().enumerate() {
-        let y = y_of(i);
-        for column in 0..term.columns() {
+    for row in rows {
+        let y = at.1 + row.y;
+        for column in row.skip..term.columns() {
             let item = &grid[row.line][Column(column)];
             let point = Point::new(row.line, Column(column));
             let flags = item.flags;
-            let x = at.0 + column as f32 * cell.w;
+            let x = at.0 + (column as i32 + row.shift) as f32 * cell.w;
             let span = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
             let (mut fg, mut bg, variant) = look(item, colors, default_bg, theme);
             if content.selection.is_some_and(|s| s.contains(point)) {
@@ -132,8 +172,7 @@ pub fn terminal<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &The
     lights(frame, pane, history, theme);
     block_marks(frame, pane, theme, ui);
 
-    let Some(i) = rows.iter().position(|r| r.line == cursor.point.line) else { return };
-    let (mut x, y) = (at.0 + cursor.point.column.0 as f32 * cell.w, y_of(i));
+    let Some((mut x, y)) = pane.place(cursor.point.line.0, cursor.point.column.0 as f32, cell) else { return };
     let (h, t) = (cell.h, cell.stroke);
 
     for c in pane.preedit.chars() {
@@ -173,9 +212,8 @@ pub fn suggestion<T: EventListener>(
     theme: &Theme,
 ) {
     let cursor = pane.term.renderable_content().cursor;
-    let Some(row) = pane.rows.iter().position(|r| r.line == cursor.point.line) else { return };
     let cell = frame.cell;
-    let (x, y) = (pane.at.0 + cursor.point.column.0 as f32 * cell.w, pane.at.1 + row as f32 * cell.h);
+    let Some((x, y)) = pane.place(cursor.point.line.0, cursor.point.column.0 as f32, cell) else { return };
     let grey = crate::theme::mix(theme.bg, theme.fg, 0.5);
     let solid = pane.focused && pane.cursor_on && cursor.shape == CursorShape::Block;
     let mut at = 0;
@@ -256,20 +294,17 @@ pub fn screen<T: EventListener>(term: &Term<T>, theme: &Theme, at_prompt: bool) 
 }
 
 fn lights<T>(frame: &mut Frame, pane: &Pane<T>, history: usize, theme: &Theme) {
-    let (cell, at, s) = (frame.cell, pane.at, pane.scale);
+    let (cell, s) = (frame.cell, pane.scale);
     for light in pane.fx.lights(history) {
         match light {
             Light::Spot { x, y, radius, hot, alpha } => {
-                let line = y.floor() as i32;
-                let Some(row) = pane.rows.iter().position(|r| r.line.0 == line) else { continue };
-                let y = row as f32 + y.rem_euclid(1.0);
+                let Some((x, top)) = pane.place(y.floor() as i32, x, cell) else { continue };
                 let color = if hot { theme.ansi[1] } else { theme.accent };
-                frame.glow(at.0 + x * cell.w, at.1 + y * cell.h, radius * s, color, alpha);
+                frame.glow(x, top + y.rem_euclid(1.0) * cell.h, radius * s, color, alpha);
             }
             Light::Cell { line, column, alpha } => {
-                let Some(row) = pane.rows.iter().position(|r| r.line.0 == line) else { continue };
-                let rect = [at.0 + column as f32 * cell.w, at.1 + row as f32 * cell.h, cell.w, cell.h];
-                frame.shine(rect, theme.accent, alpha);
+                let Some((x, y)) = pane.place(line, column as f32, cell) else { continue };
+                frame.shine([x, y, cell.w, cell.h], theme.accent, alpha);
             }
         }
     }
@@ -291,7 +326,10 @@ fn block_marks<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &Them
                 _ => ui.line,
             };
             let used = rows[i..i + len].iter().take_while(|r| !block.running() || r.line <= cursor_line).count();
-            let (y, h) = (at.1 + i as f32 * cell.h, used as f32 * cell.h);
+            let (y, h) = (at.1 + rows[i].y, used as f32 * cell.h);
+            if let Some([[left, _, width, _], _]) = pane.boxes.filter(|_| i > 0 && rows[i].head) {
+                frame.fill([left + 1.0, y, width - 2.0, 1.0], 0.0, ui.line);
+            }
             frame.fill([at.0 - 13.0 * s, y + 3.0 * s, (3.0 * s).round(), h - 6.0 * s], 1.5 * s, color);
 
             let head = &rows[i];
@@ -309,13 +347,15 @@ fn block_marks<T: EventListener>(frame: &mut Frame, pane: &Pane<T>, theme: &Them
                 let fits = |text: &String| {
                     let cells = (frame.label_width(text, UiFont::Medium, px) / cell.w).ceil() as usize + 1;
                     let first = term.columns().saturating_sub(cells);
-                    first > 0 && (first..term.columns()).all(|c| line[Column(c)].c == ' ')
+                    let cell = |c: usize| (c as i32 - head.shift) as usize;
+                    first > 0
+                        && (first..term.columns()).all(|c| cell(c) >= term.columns() || line[Column(cell(c))].c == ' ')
                 };
                 if let Some(text) = [parts.join(" · "), parts.swap_remove(0)].into_iter().find(fits) {
                     let w = frame.label_width(&text, UiFont::Medium, px);
                     let right = at.0 + term.columns() as f32 * cell.w;
                     let color = if block.failed() { ui.alert } else { theme.dim };
-                    let y = at.1 + (i as f32 + 0.5) * cell.h;
+                    let y = at.1 + head.y + cell.h / 2.0;
                     frame.label(&text, (right - w, y), UiFont::Medium, px, color, f32::MAX);
                 }
             }

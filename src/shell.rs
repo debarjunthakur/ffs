@@ -15,6 +15,8 @@ pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
+    /// It marks its prompts and commands.
+    pub marked: bool,
 }
 
 impl Launch {
@@ -23,7 +25,7 @@ impl Launch {
             Some(shell) => (shell.program.clone(), shell.args.clone()),
             None => default_shell(),
         };
-        let mut launch = Self { program, args, env: HashMap::new() };
+        let mut launch = Self { program, args, env: HashMap::new(), marked: false };
         if config.shell_integration {
             match write_scripts() {
                 Ok(dir) => launch.add_scripts(&dir),
@@ -50,6 +52,7 @@ impl Launch {
                 let file = path("ffs.ps1").replace('\'', "''");
                 let load = format!(". ([ScriptBlock]::Create([IO.File]::ReadAllText('{file}')))");
                 self.args.extend(["-NoExit".into(), "-Command".into(), load]);
+                self.marked = true;
             }
             "bash" => {
                 if self.args.iter().any(|a| a == "-c" || !a.starts_with('-')) {
@@ -62,16 +65,19 @@ impl Launch {
                     self.env.insert("FFS_LOGIN".into(), "1".into());
                 }
                 self.args.splice(0..0, ["--rcfile".into(), path("ffs.bash").replace('\\', "/")]);
+                self.marked = true;
             }
             "zsh" => {
                 if let Ok(dir) = std::env::var("ZDOTDIR") {
                     self.env.insert("FFS_ZDOTDIR".into(), dir);
                 }
                 self.env.insert("ZDOTDIR".into(), path("zsh"));
+                self.marked = true;
             }
             "fish" if !has(&["-c", "--command"]) => {
                 let file = path("ffs.fish").replace('\\', "/").replace('\'', "\\'");
                 self.args.extend(["-C".into(), format!("source '{file}'")]);
+                self.marked = true;
             }
             _ => {}
         }
@@ -124,7 +130,7 @@ mod tests {
 
     fn launch(program: &str, args: &[&str]) -> Launch {
         let args = args.iter().map(|a| a.to_string()).collect();
-        let mut launch = Launch { program: program.into(), args, env: HashMap::new() };
+        let mut launch = Launch { program: program.into(), args, env: HashMap::new(), marked: false };
         launch.add_scripts(Path::new("/it's"));
         launch
     }

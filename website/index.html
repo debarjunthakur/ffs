@@ -16,6 +16,7 @@
 <header><div>
   <a class="brand" href="#top"><img src="favicon.svg" alt="" width="26" height="26">ffs</a>
   <a class="wide" href="#keys">Keys</a>
+  <a class="wide" href="#record">Record</a>
   <a class="wide" href="#settings">Settings</a>
   <a class="wide" href="#packs">Packs</a>
   <a href="https://github.com/debarjunthakur/ffs">GitHub</a>
@@ -29,18 +30,18 @@
   </div>
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="demo.png">
-    <img class="demo" src="demo.gif" width="1000" height="560" alt="Typing, deleting and running commands in ffs, with letters that dissolve and turn to dust, and a switch to a dark theme">
+    <img class="demo" src="demo.gif" width="1000" height="600" alt="Typing, deleting and running commands in ffs, with letters that dissolve and turn to dust, and a switch to a dark theme">
   </picture>
 
   <h2>What it does</h2>
+  <h3>A box to type in</h3>
+  <p>Shell, folder and branch at the top, commands and their output in the middle, your input at the bottom. Programs like vim get the whole window. Prefer a plain prompt? <code>ffs input inline</code>.</p>
   <h3>Command blocks</h3>
   <p>Each command shows its run time and exit code. Jump between them, copy the output, or fold it away. Works with oh-my-posh, oh-my-zsh and starship.</p>
   <h3>A prompt that is already there</h3>
   <p>ffs keeps one shell started, so new tabs and windows open with their prompt. <code>ffs why-slow</code> shows which lines of your profile cost the time.</p>
   <h3>Suggestions</h3>
   <p>Commands you ran before appear as you type, those of the current folder first. <kbd>Ctrl+Space</kbd> lists commands and files.</p>
-  <h3>Recording</h3>
-  <p><kbd>Ctrl+Shift+M</kbd> records the window to a GIF or MP4, effects included. The one above was made that way.</p>
 
   <h2 id="install">Install</h2>
   <p>Get the file for your system from the <a href="https://github.com/debarjunthakur/ffs/releases/latest">latest release</a>.</p>
@@ -65,6 +66,18 @@
     <tr><td><kbd>Ctrl+Shift+O</kbd> <kbd>Ctrl+Shift+E</kbd></td><td>copy output, fold output</td></tr>
     <tr><td><kbd>Ctrl+Shift+M</kbd></td><td>start or stop recording</td></tr>
   </table>
+
+  <h2 id="record">Record your terminal</h2>
+  <p>ffs records itself, no screen recorder needed. Frames come straight from the GPU with every effect, and other windows and notifications are never in the picture. The demo above was made this way.</p>
+  <ol>
+    <li>Give the window the size the video should have. A recording ends when the size changes.</li>
+    <li>Press <kbd>Ctrl+Shift+M</kbd>. A red sign at the bottom shows the time. It is not part of the recording.</li>
+    <li>Press <kbd>Ctrl+Shift+M</kbd> again. The file is in your videos folder: <code>ffs-1.gif</code>, <code>ffs-2.gif</code> and so on.</li>
+  </ol>
+<pre><code>ffs recording mp4            smaller, all colors, needs ffmpeg
+ffs recording gif            needs nothing
+ffs size 18                  larger text reads better in a video</code></pre>
+  <p>To save somewhere else, set <code>folder</code> under <code>[recording]</code> in <code>ffs.toml</code>.</p>
 
   <h2 id="settings">Settings</h2>
   <p>Use the panel, the command line or <code>ffs.toml</code>. Open windows follow at once.</p>
