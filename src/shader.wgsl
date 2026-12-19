@@ -2,8 +2,8 @@ struct Quad {
     @location(0) rect: vec4<f32>,  // left, top, right, bottom in clip space
     @location(1) uv: vec4<f32>,    // the same corners in the atlas, 0 to 1
     @location(2) color: vec4<f32>,
-    @location(3) kind: u32,        // 0 solid, 1 tinted glyph, 2 colored glyph, 3 dust
-    // px. solid: w, h, radius, soft edge. glyph: w, h, blur, split
+    @location(3) kind: u32,        // 0 solid, 1 tinted glyph, 2 colored glyph, 3 dust, 4 outline, 5 picture, 16 pack
+    // px. solid: w, h, radius, soft edge. glyph: w, h, blur, split. picture: w, h, level
     @location(4) shape: vec4<f32>,
 };
 
@@ -34,7 +34,7 @@ fn vertex(@builtin(vertex_index) i: u32, quad: Quad) -> Pixel {
     if quad.kind == 1u || quad.kind == 2u {
         let spread = glyph_spread(quad.shape);
         out.uv = mix(quad.uv.xy, quad.uv.zw, (corner * (quad.shape.xy + 2.0 * spread) - spread) / quad.shape.xy);
-    } else if quad.kind >= 16u {
+    } else if (quad.kind & 255u) == 16u {
         let spread = f32((quad.kind >> 8u) & 255u);
         out.uv = mix(quad.uv.xy, quad.uv.zw, (corner * (quad.shape.xy + 2.0 * spread) - spread) / quad.shape.xy);
     } else if quad.kind == 3u {
@@ -99,7 +99,8 @@ fn fragment(in: Pixel) -> @location(0) vec4<f32> {
     if (in.kind == 1u || in.kind == 2u) && in.shape.z + in.shape.w > 0.0 {
         return soft_glyph(in);
     }
-    let texel = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0);
+    let level = select(0.0, in.shape.z, (in.kind & 255u) == 5u);
+    let texel = textureSampleLevel(atlas, atlas_sampler, in.uv, level);
     switch in.kind {
         case 0u: { return vec4<f32>(in.color.rgb, in.color.a * coverage(in.from_center, in.shape)); }
         case 1u: { return vec4<f32>(in.color.rgb, in.color.a * texel.a); }
