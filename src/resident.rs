@@ -28,7 +28,9 @@ impl Request {
 }
 
 fn address() -> io::Result<String> {
-    let instance = std::env::var("FFS_INSTANCE").unwrap_or_default();
+    // With the version, so a new ffs never hands its windows to an old one that still runs.
+    let instance =
+        concat!("-", env!("CARGO_PKG_VERSION")).to_owned() + &std::env::var("FFS_INSTANCE").unwrap_or_default();
     if cfg!(windows) {
         let user = std::env::var("USERNAME").unwrap_or_default();
         return Ok(format!(r"\\.\pipe\ffs-{user}{instance}"));

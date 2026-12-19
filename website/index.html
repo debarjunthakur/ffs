@@ -44,7 +44,9 @@
   <p>Commands you ran before appear as you type, those of the current folder first. <kbd>Ctrl+Space</kbd> lists commands and files.</p>
 
   <h2 id="install">Install</h2>
-  <p>Get the file for your system from the <a href="https://github.com/debarjunthakur/ffs/releases/latest">latest release</a>.</p>
+  <p>On Windows, run this in PowerShell. The same line updates ffs.</p>
+<pre><code>irm https://raw.githubusercontent.com/debarjunthakur/ffs/main/install.ps1 | iex</code></pre>
+  <p>Or get the file for your system from the <a href="https://github.com/debarjunthakur/ffs/releases/latest">latest release</a>.</p>
   <table>
     <tr><th>System</th><th>File</th></tr>
     <tr><td>Windows 10 and 11</td><td><code>windows-x64-setup.exe</code>, or the <code>.zip</code> without an installer</td></tr>
@@ -52,7 +54,7 @@
     <tr><td>Debian, Ubuntu</td><td><code>.deb</code></td></tr>
     <tr><td>Other Linux</td><td><code>.AppImage</code> or <code>.tar.gz</code></td></tr>
   </table>
-  <p>The files are not signed. Windows asks once: choose <em>More info</em>, then <em>Run anyway</em>. On macOS, allow ffs under <em>System Settings, Privacy &amp; Security</em>.</p>
+  <p>The files are not signed yet. If you download the Windows installer with a browser, Windows warns you: choose <em>More info</em>, then <em>Run anyway</em>. On macOS, allow ffs under <em>System Settings, Privacy &amp; Security</em>.</p>
 
   <h2 id="keys">Keys</h2>
   <p>On macOS, use Cmd in place of Ctrl+Shift. All of these can be changed on the Keys page of the settings.</p>

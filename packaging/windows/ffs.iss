@@ -1,4 +1,4 @@
-; iscc /DVersion=0.1.0 packaging\windows\ffs.iss
+; iscc /DVersion=0.2.0 packaging\windows\ffs.iss
 #define AppId "debarjunthakur.ffs"
 
 [Setup]
