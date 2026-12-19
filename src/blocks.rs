@@ -305,6 +305,15 @@ impl Blocks {
         (rows, first)
     }
 
+    /// Shows the output a line is in again.
+    pub fn unfold<T: EventListener>(&mut self, term: &Term<T>, line: i32) {
+        let grid = term.grid();
+        let owner = (grid.topmost_line().0..=line).rev().find_map(|line| link(grid, Line(line)));
+        if let Some(block) = owner.and_then(|(_, id)| self.list.get_mut(&id)) {
+            block.collapsed = false;
+        }
+    }
+
     /// The command that runs now, and since when.
     pub fn current(&self) -> Option<(&str, Instant)> {
         let block = self.get(self.current).filter(|b| b.running())?;

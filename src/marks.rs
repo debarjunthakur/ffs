@@ -126,7 +126,7 @@ fn message(text: &str) -> Option<Mark> {
     (!text.trim().is_empty()).then_some(Mark::Message(text))
 }
 
-fn percent_decode(text: &str) -> String {
+pub fn percent_decode(text: &str) -> String {
     let (bytes, mut out) = (text.as_bytes(), Vec::new());
     let mut i = 0;
     while i < bytes.len() {
