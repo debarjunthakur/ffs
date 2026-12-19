@@ -6,9 +6,17 @@ A fast, animated terminal, written in Rust.
 
 ## Install
 
-Get the installer for Windows, the `.dmg` for macOS, or the `.deb`, `.AppImage` or `.tar.gz` for Linux from the
-[latest release](https://github.com/debarjunthakur/ffs/releases/latest). The files are not signed, so Windows and macOS
-ask before they open ffs the first time.
+On Windows, run this in PowerShell. It downloads the latest installer, checks it and runs it. The same line updates ffs.
+
+```powershell
+irm https://raw.githubusercontent.com/debarjunthakur/ffs/main/install.ps1 | iex
+```
+
+For macOS get the `.dmg`, for Linux the `.deb`, `.AppImage` or `.tar.gz` from the
+[latest release](https://github.com/debarjunthakur/ffs/releases/latest). The installer for Windows is there too.
+
+The files are not signed yet. Windows shows "Windows protected your PC" for an installer you downloaded with a browser:
+choose "More info", then "Run anyway". On macOS, allow ffs under System Settings, Privacy & Security.
 
 Early version, developed on Windows. On Linux and macOS only the automated tests have run so far.
 

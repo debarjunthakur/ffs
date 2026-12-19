@@ -1,0 +1,24 @@
+name: install
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        shell: [pwsh, powershell]
+    steps:
+      - name: Install the published release like a user
+        shell: ${{ matrix.shell }}
+        run: |
+          irm https://raw.githubusercontent.com/debarjunthakur/ffs/main/install.ps1 | iex
+          $said = & "$env:LOCALAPPDATA\Programs\ffs\ffs.com" --version
+          $want = (Invoke-RestMethod https://api.github.com/repos/debarjunthakur/ffs/releases/latest).tag_name.TrimStart('v')
+          if ($said -ne "ffs $want") { throw "installed '$said' instead of $want" }
+          $said
