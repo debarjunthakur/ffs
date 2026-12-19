@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ffs, a fast, animated terminal</title>
+<meta name="description" content="A terminal that animates every key on the GPU, in every shell and in vim. Windows, Linux and macOS.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@500;600&family=Spline+Sans+Mono&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div>
+  <a class="brand" href="#top"><img src="favicon.svg" alt="" width="26" height="26">ffs</a>
+  <a class="wide" href="#keys">Keys</a>
+  <a class="wide" href="#settings">Settings</a>
+  <a class="wide" href="#packs">Packs</a>
+  <a href="https://github.com/debarjunthakur/ffs">GitHub</a>
+</div></header>
+<main id="top">
+  <h1>The terminal, for fun's sake.</h1>
+  <p class="lead">ffs animates what you type, delete and run, in every shell and in programs like vim. The text itself is never late.</p>
+  <div class="actions">
+    <a class="button main" href="https://github.com/debarjunthakur/ffs/releases/latest">Download</a>
+    <a class="button" href="#install">How to install</a>
+  </div>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="demo.png">
+    <img class="demo" src="demo.gif" width="1000" height="560" alt="Typing, deleting and running commands in ffs, with letters that dissolve and turn to dust, and a switch to a dark theme">
+  </picture>
+
+  <h2>What it does</h2>
+  <h3>Command blocks</h3>
+  <p>Each command shows its run time and exit code. Jump between them, copy the output, or fold it away. Works with oh-my-posh, oh-my-zsh and starship.</p>
+  <h3>A prompt that is already there</h3>
+  <p>ffs keeps one shell started, so new tabs and windows open with their prompt. <code>ffs why-slow</code> shows which lines of your profile cost the time.</p>
+  <h3>Suggestions</h3>
+  <p>Commands you ran before appear as you type, those of the current folder first. <kbd>Ctrl+Space</kbd> lists commands and files.</p>
+  <h3>Recording</h3>
+  <p><kbd>Ctrl+Shift+M</kbd> records the window to a GIF or MP4, effects included. The one above was made that way.</p>
+
+  <h2 id="install">Install</h2>
+  <p>Get the file for your system from the <a href="https://github.com/debarjunthakur/ffs/releases/latest">latest release</a>.</p>
+  <table>
+    <tr><th>System</th><th>File</th></tr>
+    <tr><td>Windows 10 and 11</td><td><code>windows-x64-setup.exe</code>, or the <code>.zip</code> without an installer</td></tr>
+    <tr><td>macOS 11 or newer</td><td><code>macos.dmg</code>, for Apple silicon and Intel</td></tr>
+    <tr><td>Debian, Ubuntu</td><td><code>.deb</code></td></tr>
+    <tr><td>Other Linux</td><td><code>.AppImage</code> or <code>.tar.gz</code></td></tr>
+  </table>
+  <p>The files are not signed. Windows asks once: choose <em>More info</em>, then <em>Run anyway</em>. On macOS, allow ffs under <em>System Settings, Privacy &amp; Security</em>.</p>
+
+  <h2 id="keys">Keys</h2>
+  <p>On macOS, use Cmd in place of Ctrl+Shift. All of these can be changed on the Keys page of the settings.</p>
+  <table>
+    <tr><td><kbd>Ctrl+Shift+K</kbd></td><td>command palette</td></tr>
+    <tr><td><kbd>Ctrl+,</kbd></td><td>settings</td></tr>
+    <tr><td><kbd>Ctrl+Space</kbd></td><td>suggest commands and files</td></tr>
+    <tr><td><kbd>Ctrl+Shift+T</kbd> <kbd>Ctrl+Shift+N</kbd></td><td>new tab, new window</td></tr>
+    <tr><td><kbd>Ctrl+Shift+D</kbd> <kbd>Ctrl+Shift+J</kbd></td><td>split, other half</td></tr>
+    <tr><td><kbd>Ctrl+Shift+Up</kbd> <kbd>Ctrl+Shift+Down</kbd></td><td>previous, next command</td></tr>
+    <tr><td><kbd>Ctrl+Shift+O</kbd> <kbd>Ctrl+Shift+E</kbd></td><td>copy output, fold output</td></tr>
+    <tr><td><kbd>Ctrl+Shift+M</kbd></td><td>start or stop recording</td></tr>
+  </table>
+
+  <h2 id="settings">Settings</h2>
+  <p>Use the panel, the command line or <code>ffs.toml</code>. Open windows follow at once.</p>
+<pre><code>ffs theme dracula            52 themes
+ffs typing particles         glitch, blink, blur, spring, tracking
+ffs backspace dissolve
+ffs font "Fira Code" 14
+ffs wallpaper desktop ascii 60
+ffs opacity 85
+ffs settings                 everything there is</code></pre>
+
+  <h2 id="packs">Packs</h2>
+  <p>Themes and effects travel as one zip file. Packs hold colors and shaders, never scripts.</p>
+<pre><code>ffs add https://example.com/ember.zip
+ffs theme ember
+ffs typing burn</code></pre>
+  <p>An effect is one small shader function. The <a href="https://github.com/debarjunthakur/ffs#packs">README</a> shows how to write one.</p>
+</main>
+<footer>GPL-3.0 license. Made by <a href="https://github.com/debarjunthakur">debarjunthakur</a>.</footer>
+</body>
+</html>
